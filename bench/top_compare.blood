@@ -1,0 +1,74 @@
+namespace study
+
+@c_fn("fair_topology")
+pub fn local_network(w:[f32],x:[f32],g:[f32],mut y:[f32],n:u64,mode:u64) {
+    if mode==0 { evolution.think(w,x,mut y,n) }
+    else if mode==2 { evolution.graph_scalar(w,x,g,mut y,n) }
+    else { evolution.fast_brain(w,x,g,mut y,n) }
+}
+
+priv fn batch(addr:u64,a:evolution.Arena,w:[f32],mut y:[f32],mode:u64,repeats:u64) -> u64
+    needs { Native,std.sys.Clock } {
+    let start=std.sys.Clock.now()
+    for rep in 0..repeats { Native.network(addr,w,a.inputs,a.graph,mut y,a.n,mode) }
+    std.sys.Clock.now()-start
+}
+
+priv fn topology_compare() needs { Native,Local,std.sys.Host } fails { std.sys.IoError } {
+    let rust=std.sys.Env.var("RUSTC") ?? "rustc"
+    let f:[u64;4]=[Local.topology().raw(),
+        load_brain("top-c","clang",["-O3","-std=c17","-ffp-contract=off","-dynamiclib","bench/kernels/topology.c"])?,
+        load_brain("top-cpp","clang++",["-x","c++","-std=c++20","-O3","-ffp-contract=off","-dynamiclib","bench/kernels/topology.c"])?,
+        load_brain("top-rust",rust,["--crate-type=cdylib","-C","opt-level=3","bench/kernels/topology.rs"])?]
+    let raw=std.text.Builder.new()
+    let table=std.text.Builder.new()
+    raw.push_str("n,hidden,simd,block,slot,language,repeats,total_ns,max_abs_error\n")
+    table.push_str("n,hidden,simd,language,median_ns,p95_ns,scalar_over_simd,language_over_blood\n")
+    let sizes:[u64;3]=[512,2048,8192]
+    let seed=709u64
+    for n in sizes {
+        for h in 0u64..2 {
+            let a=evolution.create(709,n,n)
+            a.structural=h==1
+            if h==1 { evolution.fixture_graph(mut a) }
+            for t in 0u64..6 { evolution.step(mut a) }
+            assert a.n==n
+            let y=Vec.filled(8*n,0.0f32)
+            let reference=Vec.filled(8*n,0.0f32)
+            if h==0 { evolution.think(a.genes,a.inputs,mut reference,n) }
+            else { evolution.graph_scalar(a.genes,a.inputs,a.graph,mut reference,n) }
+            let times:Vec<Vec<u64>> = Vec.filled(8,[])
+            let seq=orders(mut seed)
+            let repeats=32768/n
+            for block in 0u64..27 {
+                for slot in 0u64..4 {
+                    let l=seq[block%24][slot]
+                    for turn in 0u64..2 {
+                        let v=(block+turn)%2
+                        for j in 0..y.len() { y[j]=100.0 }
+                        let duration=if v==0 { batch(f[l],a,a.genes,mut y,h*2,repeats) }
+                            else { batch(f[l],a,a.columns,mut y,h*2+1,repeats) }
+                        let error=0.0f32
+                        for j in 0..y.len() {
+                            let diff=(y[j]-reference[j]).abs()
+                            assert diff<=0.00001
+                            if diff>error { error=diff }
+                        }
+                        if block>=3 {
+                            times[4*v+l].push(duration)
+                            raw.push_str("$n,$h,$v,${block-3},$slot,${lang(l)},$repeats,$duration,$error\n")
+                        }
+                    }
+                }
+            }
+            let med=Vec.filled(8,0.0f64)
+            for i in 0u64..8 { med[i]=median_ns(mut times[i])/repeats.to_f64() }
+            for i in 0u64..8 {
+                let tail=times[i][22].to_f64()/repeats.to_f64()
+                table.push_str("$n,$h,${i/4},${lang(i%4)},${med[i]},$tail,${med[i%4]/med[i%4+4]},${med[i]/med[i/4*4]}\n")
+            }
+        }
+    }
+    std.sys.Fs.write_atomic("results/topology/raw.csv",raw.view_of())?
+    std.sys.Fs.write_atomic("results/topology/kernels.csv",table.view_of())?
+}

@@ -9,6 +9,7 @@ priv fn assay(source:Arena,seed:u64,blind:bool) -> f64 {
         let j=(random(mut a)*source.n.to_f32()).to_u64()%source.n
         for k in 0u64..192 { a.genes[192*i+k]=source.genes[192*j+k] }
     }
+    repack(mut a)
     for t in 0u64..200 { step(mut a) }
     let sum=0.0f64
     for i in 0..a.n { sum+=a.fuel[i].to_f64() }
@@ -86,6 +87,7 @@ priv fn paths(a:Arena,condition:str) -> str {
         let j=(random(mut probe)*a.n.to_f32()).to_u64()%a.n
         for k in 0u64..192 { probe.genes[192*i+k]=a.genes[192*j+k] }
     }
+    repack(mut probe)
     for t in 0u64..200 {
         step(mut probe)
         for i in 0..probe.n {

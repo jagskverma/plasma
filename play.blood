@@ -112,6 +112,7 @@ priv fn tool_name(i:u64) -> str {
 }
 
 priv fn tool_control(mut s:Session,x:u64,y:u64) -> bool {
+    if y>=15 && y<47 && x>=154 && x<326 { begin_wiring(mut s,709,true); return true }
     if y>=15 && y<47 && x>=484 && x<628 { begin_evo(mut s,709,true); return true }
     if y>=15 && y<47 && x>=336 && x<476 { begin_life(mut s); return true }
     if y>=60 && y<92 && x>=548 && x<648 { swarm(mut s); return true }

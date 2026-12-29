@@ -21,7 +21,8 @@ pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
     let blood=std.sys.Env.var("BLOOD") ?? "blood"
     directory("build")?
     directory("results")?
-    if action=="evolve" || action=="brains" {
+    if action=="evolve" || action=="brains" || action=="topology" {
+        directory("results/topology")?
         directory("results/evolution")?
         invoke(blood,["--db","build/db","build","study.main","--release","--opt","3","-o","build/ev"])?
         invoke("./build/ev",[action])?
@@ -29,7 +30,7 @@ pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
     }
     if action=="archive" {
         invoke("/usr/bin/ditto",["-c","-k","--keepParent","build/Plasma.app","build/Plasma-macOS.zip"])?
-        invoke("/usr/bin/zip",["-q","-r","-FS","build/Plasma-source.zip",".gitignore","README.md","BENCHMARK.md","DECISIONS.md","crowd.json","package.blood","ship.blood","desktop.blood","display.blood","mac.blood","world.blood","play.blood","life.blood","evolution.blood","evo_ui.blood","plasma.blood","fast.blood","packed.blood","gpu.blood","force.metal","bench","results","-x","*/.DS_Store"])?
+        invoke("/usr/bin/zip",["-q","-r","-FS","build/Plasma-source.zip",".gitignore","README.md","BENCHMARK.md","DECISIONS.md","crowd.json","package.blood","ship.blood","desktop.blood","display.blood","mac.blood","world.blood","play.blood","life.blood","evolution.blood","topology.blood","evo_ui.blood","plasma.blood","fast.blood","packed.blood","gpu.blood","force.metal","bench","results","-x","*/.DS_Store"])?
         return
     }
     if action=="matched" {

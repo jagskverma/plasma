@@ -1,0 +1,190 @@
+namespace evolution
+
+// Each individual owns a bounded graph. The first word is the active count.
+// Records contain four (source, weight) pairs and one (action, weight) pair.
+// Sources 0..23 are observations or recurrent outputs. Higher indices address
+// earlier nodes, so every inherited circuit has a valid evaluation order.
+pub const STRIDE:u64 = 81
+
+priv fn draw(mut a:Arena) -> f32 {
+    a.wiring_seed=a.wiring_seed*48271%2147483647
+    a.wiring_seed.to_f32()/2147483648.0
+}
+
+priv fn pick(mut a:Arena,n:u64) -> u64 {
+    (draw(mut a)*n.to_f32()).to_u64()%n
+}
+
+priv fn grow(mut a:Arena,i:u64) {
+    let base=i*STRIDE
+    let h=a.graph[base].to_u64()
+    if h==8 { return }
+    let p=base+1+10*h
+    for k in 0u64..5 {
+        let bound=if k==4 { 8u64 } else { 24+h }
+        let src=pick(mut a,bound)
+        let w=draw(mut a)*2.0-1.0
+        a.graph[p+2*k]=src.to_f32()
+        a.graph[p+2*k+1]=w
+    }
+    a.graph[base]=(h+1).to_f32()
+    a.added+=1
+}
+
+priv fn reshape(mut a:Arena,i:u64) {
+    let base=i*STRIDE
+    let h=a.graph[base].to_u64()
+    let chance=a.mutate.to_f32()*0.005
+    for j in 0..h {
+        for k in 0u64..5 {
+            let p=base+2+10*j+2*k
+            if a.graph[p]!=0.0 && draw(mut a)<chance {
+                let delta=draw(mut a)*0.8-0.4
+                a.graph[p]=clip(a.graph[p]+delta,-3.0,3.0)
+                a.mutations+=1
+            }
+        }
+    }
+    if draw(mut a)>=chance*12.0 { return }
+    let op=pick(mut a,10)
+    if h==0 || (op<4 && h<8) { grow(mut a,i); return }
+    if op==4 || op==5 {
+        // Only remove the last node: no other node can reference it.
+        a.graph[base]=(h-1).to_f32()
+        a.pruned+=1
+        return
+    }
+    let node=pick(mut a,h)
+    let slot=pick(mut a,if op>=8 { 4u64 } else { 5u64 })
+    let p=base+1+node*10+slot*2
+    if op>=8 {
+        let w=draw(mut a)*2.0-1.0
+        a.graph[p+1]=if a.graph[p+1]==0.0 { w } else { 0.0f32 }
+    } else {
+        let bound=if slot==4 { 8u64 } else { 24+node }
+        let shift=1+pick(mut a,bound-1)
+        a.graph[p]=((a.graph[p].to_u64()+shift)%bound).to_f32()
+    }
+    a.rewired+=1
+}
+
+pub fn pack_one(mut a:Arena,i:u64) {
+    let b=192*i
+    for row in 0u64..8 {
+        for j in 0u64..24 { a.columns[b+j*8+row]=a.genes[b+row*24+j] }
+    }
+}
+
+pub fn repack(mut a:Arena) {
+    for i in 0..a.n { pack_one(mut a,i) }
+}
+
+pub fn fixture_graph(mut a:Arena) {
+    for i in 0..a.n {
+        for j in 0..i%9 { grow(mut a,i) }
+    }
+}
+
+@inline(always)
+priv fn hidden(g:[f32],x:[f32],mut y:[f32],i:u64) {
+    let b=i*STRIDE
+    let state:[f32;32]=[0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,
+        0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,
+        0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0]
+    for part in 0u64..3 { std.simd.f32x8.load_slice(x,i*24+part*8).store_slice(mut state,part*8) }
+    for j in 0u64..8 { y[8*i+j]=0.0 }
+    for j in 0..g[b].to_u64() {
+        let p=b+1+j*10
+        let sum=0.0f32
+        for k in 0u64..4 {
+            let q=g[p+2*k].to_u64()
+            let value=state[q]
+            sum+=value*g[p+2*k+1]
+        }
+        state[24+j]=sum/(1.0+sum.abs())
+        y[8*i+g[p+8].to_u64()]+=state[24+j]*g[p+9]
+    }
+}
+
+pub fn graph_scalar(w:[f32],x:[f32],g:[f32],mut y:[f32],n:u64) {
+    for i in 0..n {
+        hidden(g,x,mut y,i)
+        for row in 0u64..8 {
+            let sum=y[8*i+row]
+            for j in 0u64..24 { sum+=w[192*i+24*row+j]*x[24*i+j] }
+            y[8*i+row]=sum/(1.0+sum.abs())
+        }
+    }
+}
+
+// SIMD across outputs preserves the scalar reduction order for every action.
+pub fn fast_brain(w:[f32],x:[f32],g:[f32],mut y:[f32],n:u64) {
+    for i in 0..n {
+        let sum=std.simd.f32x8.splat(0.0)
+        if g[i*STRIDE]>0.0 {
+            hidden(g,x,mut y,i)
+            sum=std.simd.f32x8.load_slice(y,i*8)
+        }
+        for tile in 0u64..6 {
+            let j=i*24+tile*4
+            let p=j*8
+            sum+=std.simd.f32x8.load_slice(w,p)*x[j]
+            sum+=std.simd.f32x8.load_slice(w,p+8)*x[j+1]
+            sum+=std.simd.f32x8.load_slice(w,p+16)*x[j+2]
+            sum+=std.simd.f32x8.load_slice(w,p+24)*x[j+3]
+        }
+        (sum/(sum.abs()+1.0)).store_slice(mut y,i*8)
+    }
+}
+
+test "all circuit widths match across scalar and vector kernels" {
+    let a=create(709,513,513)
+    fixture_graph(mut a)
+    a.structural=true
+    let expected=Vec.filled(8*a.n,0.0f32)
+    for t in 0u64..6 {
+        step(mut a)
+        graph_scalar(a.genes,a.inputs,a.graph,mut expected,a.n)
+        assert a.brain==expected
+    }
+}
+
+test "mutation, removal and inheritance stay deterministic through compaction" {
+    let a=create(709,256,1024)
+    let b=create(709,256,1024)
+    a.structural=true
+    b.structural=true
+    b.optimized=false
+    for t in 0u64..1500 {
+        step(mut a)
+        step(mut b)
+        assert a.n==b.n && a.births==b.births && a.deaths==b.deaths
+    }
+    assert a.added>0 && a.pruned>0 && a.rewired>0
+    assert a.graph==b.graph && a.genes==b.genes && a.pos==b.pos && a.brain==b.brain
+    for i in 0..a.n {
+        let base=i*STRIDE
+        assert a.graph[base]<=8.0
+        for j in 0..a.graph[base].to_u64() {
+            for k in 0u64..4 { assert a.graph[base+1+j*10+k*2].to_u64()<24+j }
+            assert a.graph[base+9+j*10]<8.0
+        }
+    }
+}
+test "hidden paths can affect actions, survive inheritance and be silenced" {
+    let a=create(23,1,3)
+    a.structural=true
+    a.mutate=0
+    for j in 0u64..192 { a.genes[j]=0.0 }
+    repack(mut a)
+    // Bias -> first hidden unit -> second hidden unit -> X.
+    a.graph[0]=2.0
+    a.graph[1]=15.0; a.graph[2]=1.0
+    a.graph[11]=24.0; a.graph[12]=1.0
+    a.graph[19]=0.0; a.graph[20]=1.0
+    birth(mut a,0)
+    assert a.graph[STRIDE]==2.0 && a.graph[STRIDE+11]==24.0
+    a.graph[STRIDE]=0.0
+    step(mut a)
+    assert (a.brain[0]-0.25).abs()<0.00001 && a.brain[8]==0.0
+}

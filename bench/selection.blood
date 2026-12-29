@@ -1,0 +1,78 @@
+namespace evolution
+
+priv fn garden(source:Arena,silence:bool) -> f64 {
+    if source.n==0 { return 0.0 }
+    let a=create(source.seed+31009,256,256)
+    a.fertile=false
+    a.bands=true
+    a.structural=source.structural && !silence
+    for i in 0u64..256 {
+        let j=(random(mut a)*source.n.to_f32()).to_u64()%source.n
+        for k in 0u64..192 { a.genes[192*i+k]=source.genes[192*j+k] }
+        if a.structural {
+            for k in 0..STRIDE { a.graph[STRIDE*i+k]=source.graph[STRIDE*j+k] }
+        }
+    }
+    repack(mut a)
+    for t in 0u64..200 { step(mut a) }
+    let sum=0.0f64
+    for i in 0..a.n { sum+=a.fuel[i].to_f64() }
+    sum/256.0
+}
+
+priv fn segment(mut a:Arena,n:u64) -> u64 needs { std.sys.Clock } {
+    let start=std.sys.Clock.now()
+    for j in 0..n { step(mut a) }
+    std.sys.Clock.now()-start
+}
+
+pub fn topology_trials() needs { std.sys.Host } fails { std.sys.IoError } {
+    let log=std.text.Builder.new()
+    let timing=std.text.Builder.new()
+    let summary=std.text.Builder.new()
+    log.push_str("seed,structural,tick,population,with_hidden,total_nodes,max_nodes,added,removed,rewired,births,founder_lines\n")
+    timing.push_str("seed,structural,block,steps,scalar_ns,simd_ns\n")
+    summary.push_str("seed,structural,alive,with_hidden,mean_nodes,full_energy,hidden_off_energy,scalar_ns_per_tick,simd_ns_per_tick,ratio\n")
+    let seeds:[u64;5]=[709,911,1201,1597,2027]
+    for seed in seeds {
+        for h in 0u64..2 {
+            let a=create(seed,512,2048)
+            let b=create(seed,512,2048)
+            a.bands=true; b.bands=true
+            a.structural=h==1; b.structural=h==1
+            b.optimized=false
+            let scalar=0u64
+            let vector=0u64
+            let active=0u64
+            let nodes=0u64
+            for block in 0u64..24 {
+                let ts=0u64
+                let tv=0u64
+                if block%2==0 { ts=segment(mut b,250); tv=segment(mut a,250) }
+                else { tv=segment(mut a,250); ts=segment(mut b,250) }
+                assert a.n==b.n && a.pos==b.pos && a.brain==b.brain && a.graph==b.graph && a.genes==b.genes && a.fuel==b.fuel
+                assert a.n+a.deaths==512+a.births
+                timing.push_str("$seed,$h,$block,250,$ts,$tv\n")
+                scalar+=ts
+                vector+=tv
+                active=0
+                nodes=0
+                let largest=0u64
+                for i in 0..a.n {
+                    let count=a.graph[i*STRIDE].to_u64()
+                    if count>0 { active+=1 }
+                    if count>largest { largest=count }
+                    nodes+=count
+                }
+                log.push_str("$seed,$h,${a.tick},${a.n},$active,$nodes,$largest,${a.added},${a.pruned},${a.rewired},${a.births},${diversity(a)}\n")
+            }
+            let full=garden(a,false)
+            let off=garden(a,true)
+            let mean=if a.n>0 { nodes.to_f64()/a.n.to_f64() } else { 0.0f64 }
+            summary.push_str("$seed,$h,${a.n},$active,$mean,$full,$off,${scalar/6000},${vector/6000},${scalar.to_f64()/vector.to_f64()}\n")
+        }
+    }
+    std.sys.Fs.write_atomic("results/topology/populations.csv",log.view_of())?
+    std.sys.Fs.write_atomic("results/topology/timing.csv",timing.view_of())?
+    std.sys.Fs.write_atomic("results/topology/trials.csv",summary.view_of())?
+}

@@ -39,7 +39,7 @@ priv fn session() -> Session {
 }
 
 priv fn reset(mut s:Session) {
-    if s.scene==7 { let seed=s.evo.seed; let bands=s.evo.bands; begin_evo(mut s,seed,bands); return }
+    if s.scene==7 { let seed=s.evo.seed; let bands=s.evo.bands; if s.evo.structural { begin_wiring(mut s,seed,bands) } else { begin_evo(mut s,seed,bands) }; return }
     if s.scene==6 { begin_life(mut s); return }
     s.pen=Brush {}
     s.notice="Drag to swirl    ·    Scroll to zoom    ·    Space pauses    ·    R replays"
@@ -103,8 +103,8 @@ priv fn paint(ctx:u64, s:Session) needs { Mac } {
     rect(ctx,874.0,16.0,288.0,768.0,PANEL)
     text("Plasma",20.0,12.0,27.0,LIME)
     button(ctx,336.0,15.0,140.0,"Living reef",s.scene==6)
-    button(ctx,484.0,15.0,144.0,"Evolution",s.scene==7)
-    text("Particle life    /    Blood",143.0,22.0,14.0,SOFT)
+    button(ctx,484.0,15.0,144.0,"Fixed brain",s.scene==7 && !s.evo.structural)
+    button(ctx,154.0,15.0,172.0,"Evolve wiring",s.scene==7 && s.evo.structural)
     text("${s.fps} FPS      Step ${s.w.tick}",655.0,21.0,15.0,WHITE)
     let scenes:[str;4]=["Orbitals","Coral chase","Prism reef","Crowd test"]
     for i in 0u64..4 { button(ctx,20.0+132.0*i.to_f64(),60.0,124.0,scenes[i],i==s.scene) }
@@ -184,6 +184,7 @@ priv fn present(viewer:Obj,win:Obj,mut s:Session,capture:bool) needs { Mac } {
     Mac.blit(ctx,Rect { x:20.0,y:144.0,w:828.0,h:552.0 },image)
     Mac.free_img(image)
     Mac.free_ctx(buf)
+    if s.scene==7 && s.evo.structural { wiring(mut s.canvas,s.evo,s.focus) }
     if (s.pen.down || s.pen.hover) && !(s.scene==7 && s.pen.tool==6 && s.pen.ink==0) { ring(mut s.canvas,s.pen) }
     Mac.restore(cls)
     let snap=Mac.snapshot(ctx)
@@ -191,7 +192,7 @@ priv fn present(viewer:Obj,win:Obj,mut s:Session,capture:bool) needs { Mac } {
     if capture {
         let rep=Mac.rep(Mac.alloc(Mac.rep_class()),snap)
         let data=Mac.png(rep,4,Mac.dict(Mac.dict_class()))
-        assert Mac.write(data,ns(if s.scene==7 { "results/evolution/preview.png" } else if s.scene==5 { "results/tide.png" } else if s.scene==6 { "results/life.png" } else { "results/preview.png" }),true)
+        assert Mac.write(data,ns(if s.scene==7 && s.evo.structural { "results/topology/preview.png" } else if s.scene==7 { "results/evolution/preview.png" } else if s.scene==5 { "results/tide.png" } else if s.scene==6 { "results/life.png" } else { "results/preview.png" }),true)
         Mac.release(rep)
     }
     Mac.free_img(snap)

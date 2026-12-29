@@ -34,6 +34,26 @@ The build includes the Metal shader. The app runs independently of the compiler 
 
 ## Evolution
 
+### Evolve the wiring
+
+Choose **Evolve wiring**, pause with Space, press R and click **+6k ticks**. Every founder starts with zero hidden neurons. Offspring can add or lose neurons, redirect a connection, silence it or restore it. Eight action outputs stay fixed so every brain controls the same body.
+
+![A selected organism and its inherited neural connections](results/topology/preview.png)
+
+Click an organism to inspect it. Click the wiring diagram to find a living individual with the most hidden neurons. The left column shows 16 sensor, energy and bias inputs followed by eight recurrent inputs. Lime squares are hidden neurons. Mint and coral connections have positive and negative weights. The diagram omits the 192 direct weights. Switch to **Fixed brain** to run the original weight-only experiment.
+
+After 6,000 ticks across five seeds, 1,460 of 1,590 survivors carried hidden neurons. The extra wiring did not consistently improve performance in fresh habitats. [Selection results and timings against C, C++ and Rust](results/topology/REPORT.md).
+
+Run the new study from the checkout after building the launcher and app. The comparison libraries require Clang, Clang++ and rustc. Set RUSTC if necessary.
+
+```sh
+./ship topology
+./build/Plasma wiring-profile
+./build/Plasma wiring
+```
+
+### Fixed brain
+
 What happens if you reverse an organism's sense of direction? Both worlds below start at the same tick. On the **left**, the organisms keep their usual senses. On the **right**, only the left and right food readings are exchanged.
 
 ![Two runs of seed 709. The population on the left tracks the food bands. The population on the right disperses.](results/evolution/mirror.gif)
@@ -42,7 +62,7 @@ After eight simulated seconds, 318 organisms remained on the left and none on th
 
 ### Try the experiment
 
-1. Open **Evolution**, press Space to pause, then press R to start at tick zero. Leave seed 709 and **Food · Bands** selected.
+1. Open **Fixed brain**, press Space to pause, then press R to start at tick zero. Leave seed 709 and **Food · Bands** selected.
 2. Click **+6k ticks**. Select **Inspect** and click a dot. The ring follows that individual. Watch its family, generation, energy and eight neural outputs. Colors repeat across families.
 3. Resume with Space. Repeat from R and switch on **Mirror food** before resuming. Try **Memory**, **Senses on/off** and the uniform food setting separately.
 4. Paint **Food**, **Drain** or **Signal**, or use the force brushes. The steps button cycles through 1, 4, 16 and 64 ticks per frame. Step always advances one tick. R resets interventions, mutation and regrowth for the current seed and habitat.

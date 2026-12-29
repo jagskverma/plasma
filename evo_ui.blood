@@ -51,6 +51,7 @@ priv fn evo_ink(i:u64) -> str {
 
 priv fn evo_control(mut s:Session,x:u64,y:u64) {
     if x<892 || x>=1144 { return }
+    if y>=490 && y<678 && s.evo.structural { select_complex(mut s) }
     if y>=192 && y<224 { s.rate=if s.rate==64 { 1u64 } else { s.rate*4 } }
     if y>=232 && y<264 { s.evo.bands= !s.evo.bands }
     if y>=272 && y<344 {
@@ -73,7 +74,7 @@ priv fn evo_control(mut s:Session,x:u64,y:u64) {
     if y>=732 && y<764 {
         let seed=s.evo.seed%2000000000+1
         let bands=s.evo.bands
-        begin_evo(mut s,seed,bands)
+        if s.evo.structural { begin_wiring(mut s,seed,bands) } else { begin_evo(mut s,seed,bands) }
     }
 }
 
@@ -135,8 +136,8 @@ priv fn evo_pixels(mut pixels:[u32],a:evolution.Arena,b:Brush,focus:u64) {
 
 priv fn evo_panel(ctx:u64,s:Session) needs { Mac } {
     let a=s.evo
-    text("Evolution",892.0,24.0,21.0,WHITE)
-    text("${a.n} alive     ${evolution.diversity(a)} families",892.0,57.0,15.0,LIME)
+    text(if a.structural { "Neural wiring" } else { "Evolution" },892.0,24.0,21.0,WHITE)
+    text("Alive  ${a.n}     Families  ${evolution.diversity(a)}",892.0,57.0,15.0,LIME)
     text("Births  ${a.births}     Depth  ${a.deepest}",892.0,80.0,14.0,SOFT)
     rect(ctx,892.0,111.0,250.0,66.0,INK)
     let peak=512u64
@@ -159,10 +160,20 @@ priv fn evo_panel(ctx:u64,s:Session) needs { Mac } {
     if a.n>0 {
         let i=focus_index(a,s.focus)
         text("ID ${a.id[i]}    Family ${a.root[i]}    Gen ${a.gen[i]}",892.0,441.0,14.0,color(a.root[i]%6))
-        text("Energy  ${number(a.fuel[i])}     Age  ${a.age[i]}",892.0,466.0,14.0,WHITE)
+        if a.structural {
+            let count=a.graph[i*evolution.STRIDE].to_u64()
+            text("$count hidden     Energy  ${number(a.fuel[i])}",892.0,466.0,14.0,WHITE)
+            if count==0 { text("Direct only",909.0,574.0,14.0,SOFT) }
+            for input in 0u64..24 { rect(ctx,897.0,501.0+input.to_f64()*7.0,5.0,5.0,if input<16 { SOFT } else { 0xbe8aff }) }
+        } else { text("Energy  ${number(a.fuel[i])}     Age  ${a.age[i]}",892.0,466.0,14.0,WHITE) }
         let names:[str;8]=["Move X","Move Y","Feed","Take","Give","Signal","Divide","Shield"]
         for j in 0u64..8 {
             let y=498.0+j.to_f64()*22.0
+            if a.structural {
+                rect(ctx,1048.0,y+7.0,6.0,6.0,WHITE)
+                text(names[j],1061.0,y,13.0,SOFT)
+                continue
+            }
             text(names[j],892.0,y,13.0,SOFT)
             let value=a.brain[8*i+j].to_f64()*82.0
             rect(ctx,972.0,y+5.0,164.0,7.0,INK)
@@ -182,6 +193,7 @@ priv fn jump_evo(mut s:Session) {
     s.once=false
     evo_step(mut s)
     s.rate=rate
+    if s.evo.structural { select_complex(mut s) }
 }
 
 // Replay twice so both recordings have exactly the same history at tick 6000.
@@ -231,5 +243,80 @@ test "evolution mode, intervention controls and replay" {
         assert s.evo.tick==0 && !s.evo.mirror && s.evo.memory
         control(mut s,42,72,false)
         assert s.scene==0 && s.w.p.n==6144
+    }
+}
+
+priv fn begin_wiring(mut s:Session,seed:u64,bands:bool) {
+    begin_evo(mut s,seed,bands)
+    s.evo.structural=true
+    s.notice="Click +6k ticks, then click the network to inspect the largest brain."
+}
+
+priv fn select_complex(mut s:Session) {
+    let largest=0u64
+    for i in 0..s.evo.n {
+        let width=s.evo.graph[i*evolution.STRIDE].to_u64()
+        if width>largest {
+            largest=width
+            s.focus=s.evo.id[i]
+        }
+    }
+    s.notice=if largest==0 { "No hidden neurons yet. Advance a few generations." }
+        else { "Inputs   →   hidden neurons   →   actions. Mint adds, coral subtracts." }
+}
+
+priv fn wire(mut pixels:[u32],x:u64,y:u64,x2:u64,y2:u64,w:f32) {
+    if w==0.0 { return }
+    let c=if w>0.0 { 0xff55caaa } else { 0xfff07b70 }
+    for t in 0u64..161 {
+        let px=(x*(160-t)+x2*t)/160
+        let py=(y*(160-t)+y2*t)/160
+        pixels[py*1180+px]=c
+    }
+}
+
+// Draw only the variable edges. The 192 direct connections are always present.
+priv fn wiring(mut pixels:[u32],a:evolution.Arena,focus:u64) {
+    if a.n==0 { return }
+    let b=focus_index(a,focus)*evolution.STRIDE
+    let h=a.graph[b].to_u64()
+    if h==0 { return }
+    for j in 0..h {
+        let p=b+1+10*j
+        let x=934+j*12
+        let y=513+j*20
+        for k in 0u64..4 {
+            let src=a.graph[p+k*2].to_u64()
+            let sx=if src<24 { 899u64 } else { 934+(src-24)*12 }
+            let sy=if src<24 { 503+src*7 } else { 513+(src-24)*20 }
+            wire(mut pixels,sx,sy,x,y,a.graph[p+2*k+1])
+        }
+        wire(mut pixels,x,y,1050,507+a.graph[p+8].to_u64()*22,a.graph[p+9])
+    }
+    for j in 0..h {
+        for v in 0u64..9 {
+            for u in 0u64..9 {
+                pixels[(509+j*20+v)*1180+930+j*12+u]=if u==0 || v==0 || u==8 || v==8 { 0xff10141b } else { 0xffd1fa79 }
+            }
+        }
+    }
+}
+
+test "wiring inspector, next seed and replay preserve architecture mode" {
+    provide { std.sys.SystemFs } {
+        let s=session()
+        control(mut s,200,30,false)
+        assert s.scene==7 && s.evo.structural
+        for t in 0u64..500 { evolution.step(mut s.evo) }
+        control(mut s,970,510,false)
+        let i=focus_index(s.evo,s.focus)
+        assert s.evo.graph[i*evolution.STRIDE]>0.0
+        wiring(mut s.canvas,s.evo,s.focus)
+        reset(mut s)
+        assert s.evo.structural && s.evo.added==0 && s.evo.tick==0
+        control(mut s,981,745,false)
+        assert s.evo.structural && s.evo.seed==710
+        control(mut s,520,23,false)
+        assert !s.evo.structural
     }
 }

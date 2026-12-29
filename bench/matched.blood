@@ -7,6 +7,8 @@ priv shareable extern service Ranges {
 }
 
 priv extern service Local {
+    @c_symbol("fair_topology")
+    fn topology() -> std.ffi.CFn<fn([f32],[f32],[f32],mut [f32],u64,u64) -> ()>;
     @c_symbol("fair_brain")
     fn brain() -> std.ffi.CFn<fn([f32],[f32],mut [f32],u64) -> ()>;
     @c_symbol("fair_bin")

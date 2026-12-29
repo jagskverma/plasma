@@ -15,7 +15,7 @@ priv fn load_brain(name:str,program:str,args:Vec<str>) -> u64 needs { Native,std
     if !(result.status is .Code { code:0 }) { std.sys.Stdio.eprintln(result.stderr); assert false }
     let h=Native.open("$path\0",6)
     assert h!=0
-    let addr=Native.symbol(h,"fair_brain\0")
+    let addr=if name.starts_with("top-") { Native.symbol(h,"fair_topology\0") } else { Native.symbol(h,"fair_brain\0") }
     assert addr!=0
     addr
 }

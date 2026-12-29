@@ -2,6 +2,7 @@ namespace study
 
 // Only this executable loads the isolated comparison libraries.
 priv extern service Native {
+    @indirect fn network(addr:u64,w:[f32],x:[f32],g:[f32],mut y:[f32],n:u64,mode:u64);
     @indirect fn decide(addr:u64,w:[f32],x:[f32],mut out:[f32],n:u64);
     fn open(@ptr path: [u8], mode: i32) -> u64 = "dlopen";
     fn symbol(handle: u64, @ptr name: [u8]) -> u64 = "dlsym";
@@ -241,9 +242,10 @@ pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
     if action=="environment" { environment()?; return }
     if action=="cold" { cold()?; return }
     if action=="interpret" || action=="webgpu" { interpreted()?; return }
-    assert action=="bench" || action=="matched" || action=="brains"
+    assert action=="topology" || action=="bench" || action=="matched" || action=="brains"
     provide { std.Unsafe } {
         provide { Native,gpu.Driver,Local,Ranges, std.tasks.PoolTasks } {
+            if action=="topology" { topology_compare()?; evolution.topology_trials()?; return }
             if action=="brains" { compare_brains()?; return }
             if action=="matched" { matched()?; return }
             let cases = kernels()?

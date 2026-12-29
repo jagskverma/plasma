@@ -112,8 +112,10 @@ priv fn app() needs { Mac,gpu.Driver,std.sys.Host,std.tasks.Tasks } fails { std.
     let frames=0u64
     let action=std.sys.Env.arg(0) ?? ""
     let testmode=action=="profile"
-    let evo_test=action=="evo-profile"
-    if action=="evolution" || evo_test { begin_evo(mut s,709,true) }
+    let wiring_test=action=="wiring-profile"
+    let evo_test=action=="evo-profile" || wiring_test
+    if action=="wiring" || wiring_test { begin_wiring(mut s,709,true) }
+    else if action=="evolution" || evo_test { begin_evo(mut s,709,true) }
     if evo_test { jump_evo(mut s) }
     let paced=action=="paced"
     let stress=action=="tide" || paced
@@ -246,7 +248,8 @@ priv fn app() needs { Mac,gpu.Driver,std.sys.Host,std.tasks.Tasks } fails { std.
                 if s.w.tick==6360 {
                     times.sort()
                     std.sys.Stdio.eprintln("Mean ${sum/300} ns, p95 ${times[284]} ns, p99 ${times[296]} ns")
-                    std.sys.Fs.write_atomic("results/evolution/frames.csv",raw.view_of())?
+                    std.sys.Fs.write_atomic(if wiring_test { "results/topology/frames.csv" } else { "results/evolution/frames.csv" },raw.view_of())?
+                    if wiring_test { select_complex(mut s) }
                     present(viewer,win,mut s,true)
                     quit=true
                 }

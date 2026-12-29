@@ -43,6 +43,14 @@ pub struct Arena {
     id:Vec<u64>
     next_id:u64
     genes:Vec<f32>
+    graph:Vec<f32>
+    columns:Vec<f32>
+    wiring_seed:u64
+    structural:bool = false
+    optimized:bool = true
+    added:u64 = 0
+    pruned:u64 = 0
+    rewired:u64 = 0
     inputs:Vec<f32>
     brain:Vec<f32>
     food:Vec<f32>
@@ -77,6 +85,7 @@ pub fn create(seed:u64,n:u64,cap:u64) -> Arena {
     assert n<=cap && seed>0 && seed<2147483647
     let a=Arena { n,cap,seed,rng:seed,next_id:n+1,pos:Vec.filled(4*cap,0.0f32),fuel:Vec.filled(cap,7.0f32),
         age:Vec.filled(cap,0u64),root:Vec.filled(cap,0u64),gen:Vec.filled(cap,0u64),id:Vec.filled(cap,0u64),
+        wiring_seed:seed*71%2147483647,graph:Vec.filled(cap*STRIDE,0.0f32),columns:Vec.filled(cap*192,0.0f32),
         genes:Vec.filled(cap*192,0.0f32),inputs:Vec.filled(cap*24,0.0f32),brain:Vec.filled(cap*8,0.0f32),
         food:Vec.filled(2400,0.0f32),scent:Vec.filled(2400,0.0f32),count:Vec.filled(2400,0u64),
         head:Vec.filled(2400,cap),neighbor:Vec.filled(cap,cap) }
@@ -92,6 +101,7 @@ pub fn create(seed:u64,n:u64,cap:u64) -> Arena {
         a.id[i]=i+1
         a.root[i]=i+1
         fresh(mut a,i)
+        pack_one(mut a,i)
     }
     a
 }
@@ -154,7 +164,7 @@ priv fn birth(mut a:Arena,parent:u64) {
     a.root[i]=a.root[parent]
     if a.gen[i]>a.deepest { a.deepest=a.gen[i] }
     for j in 0u64..8 { a.brain[8*i+j]=0.0 }
-    if !a.inherit { fresh(mut a,i); return }
+    if !a.inherit { fresh(mut a,i); a.graph[i*STRIDE]=0.0; if a.optimized { pack_one(mut a,i) }; return }
     for j in 0u64..192 {
         let w=a.genes[192*parent+j]
         if random(mut a)<a.mutate.to_f32()*0.005 {
@@ -162,6 +172,11 @@ priv fn birth(mut a:Arena,parent:u64) {
             a.mutations+=1
         }
         a.genes[192*i+j]=w
+    }
+    if a.optimized { pack_one(mut a,i) }
+    if a.structural {
+        for j in 0..STRIDE { a.graph[i*STRIDE+j]=a.graph[parent*STRIDE+j] }
+        reshape(mut a,i)
     }
 }
 
@@ -178,12 +193,16 @@ priv fn compact(mut a:Arena) {
         for j in 0u64..4 { a.pos[4*i+j]=a.pos[4*last+j] }
         for j in 0u64..8 { a.brain[8*i+j]=a.brain[8*last+j] }
         for j in 0u64..192 { a.genes[192*i+j]=a.genes[192*last+j] }
+        if a.optimized { for j in 0u64..192 { a.columns[192*i+j]=a.columns[192*last+j] } }
+        if a.structural { for j in 0..STRIDE { a.graph[i*STRIDE+j]=a.graph[last*STRIDE+j] } }
     }
 }
 
 pub fn step(mut a:Arena) {
     sense(mut a)
-    think(a.genes,a.inputs,mut a.brain,a.n)
+    if a.optimized { fast_brain(a.columns,a.inputs,a.graph,mut a.brain,a.n) }
+    else if a.structural { graph_scalar(a.genes,a.inputs,a.graph,mut a.brain,a.n) }
+    else { think(a.genes,a.inputs,mut a.brain,a.n) }
     let n=a.n
     let start=if n==0 { 0u64 } else { a.tick%n }
     for offset in 0..n {
@@ -239,11 +258,13 @@ pub fn diversity(a:Arena) -> u64 {
 test "zero weights produce no actions even next to food" {
     let a=create(11,2,16)
     for j in 0..a.genes.len() { a.genes[j]=0.0 }
+    repack(mut a)
     let start=a.pos.clone()
     step(mut a)
     assert a.pos==start && a.harvest==0.0 && a.births==0 && a.fuel[0]<7.0
     a.genes[2*24+15]=1.0
     a.genes[16+2]=1.0
+    repack(mut a)
     step(mut a)
     assert a.brain[2]==0.5 && a.brain[0]==0.0 && a.harvest>0.0
     step(mut a)
