@@ -41,3 +41,7 @@ The Blood harness in bench/matched.blood, bench/paired.blood and bench/match_rep
 ## README media
 
 The Orbitals animation uses the default Blood simulation and display.blood rasterizer. A temporary Blood capture build saved every third tick as a PNG via AppKit. results/orbitals.gif covers ticks 76 through 325 at 20 fps. FFmpeg scaled the frames to 690 × 460 and encoded the 48-color GIF. Blood has no GIF encoder in this project. Implementing palette quantization and compression for a documentation asset would add unnecessary code. FFmpeg is only needed to re-encode the animation. The app, tests and benchmark reports do not use it. bench/figures.blood generates both SVG figures directly from the matched summary.
+
+## Direct interaction and Living Reef
+
+play.blood handles brushes, the camera and density-dependent drawing. life.blood owns the separate ecological model, rendering, controls and census. desktop.blood dispatches native input and the profile modes. mac.blood and package.blood add direct AppKit cursor and scroll bindings. The existing parallel SIMD solver runs the 100k preset. The shorter radius limits neighbor work. Fixed-size particle slots preserve species assignment during painting. The reef instead tracks up to 3,000 individual organisms and reuses dead slots. Its sequential updates allow one hunter to consume a particular grazer once. Each food cell indexes one grazer per tick to keep lookup cost bounded. No new language, bridge or runtime dependency was added.

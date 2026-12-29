@@ -23,7 +23,7 @@ pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
     directory("results")?
     if action=="archive" {
         invoke("/usr/bin/ditto",["-c","-k","--keepParent","build/Plasma.app","build/Plasma-macOS.zip"])?
-        invoke("/usr/bin/zip",["-q","-r","-FS","build/Plasma-source.zip",".gitignore","README.md","BENCHMARK.md","DECISIONS.md","crowd.json","package.blood","ship.blood","desktop.blood","display.blood","mac.blood","world.blood","plasma.blood","fast.blood","packed.blood","gpu.blood","force.metal","bench","results","-x","*/.DS_Store"])?
+        invoke("/usr/bin/zip",["-q","-r","-FS","build/Plasma-source.zip",".gitignore","README.md","BENCHMARK.md","DECISIONS.md","crowd.json","package.blood","ship.blood","desktop.blood","display.blood","mac.blood","world.blood","play.blood","life.blood","plasma.blood","fast.blood","packed.blood","gpu.blood","force.metal","bench","results","-x","*/.DS_Store"])?
         return
     }
     if action=="matched" {

@@ -17,7 +17,7 @@ Package {
             "displayIfNeeded","distantPast","drawAtPoint:withAttributes:","endEncoding",
             "finishLaunching","graphicsContextWithCGContext:flipped:","initWithCGImage:",
             "initWithCGImage:size:","initWithContentRect:styleMask:backing:defer:","initWithFrame:",
-            "isVisible","keyCode","locationInWindow","makeKeyAndOrderFront:","memcpy","new",
+            "isVisible","keyCode","mouseLocationOutsideOfEventStream","scrollingDeltaY","locationInWindow","makeKeyAndOrderFront:","memcpy","new",
             "newBufferWithLength:options:","newCommandQueue","newComputePipelineStateWithFunction:error:",
             "newFunctionWithName:","newLibraryWithSource:options:error:",
             "nextEventMatchingMask:untilDate:inMode:dequeue:","objc_autoreleasePoolPop",

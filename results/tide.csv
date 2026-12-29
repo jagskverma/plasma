@@ -1,0 +1,2 @@
+n,mode,mean_ns,p95_ns,p99_ns,submissions_s,meets_submission_budget
+100000,5,5652126,6154917,6502375,176.92457669910402,true

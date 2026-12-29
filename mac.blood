@@ -57,6 +57,8 @@ priv extern service Mac {
     @objc("sendEvent:") fn send(app:Obj,e:Obj);
     @objc("type") fn kind(e:Obj) -> u64;
     @objc("keyCode") fn key(e:Obj) -> u16;
+    @objc("mouseLocationOutsideOfEventStream") fn mouse(win:Obj) -> Point;
+    @objc("scrollingDeltaY") fn scroll(e:Obj) -> f64;
     @objc("locationInWindow") fn location(e:Obj) -> Point;
     fn pool() -> u64 = "objc_autoreleasePoolPush";
     fn drain(token:u64) = "objc_autoreleasePoolPop";

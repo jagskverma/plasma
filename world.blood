@@ -30,8 +30,8 @@ pub fn preset(index: u64) -> Preset {
 }
 
 pub fn valid(p: Preset) -> bool {
-    if p.version!=1 || p.hz!=60 || p.n<64 || p.n>32768 || p.k<2 || p.k>6 ||
-       p.radius<16 || p.radius>160 || p.seed<1 || p.seed>2147483646 || p.rules.len()!=p.k*p.k { return false }
+    if p.version!=1 || p.hz!=60 || p.n<64 || p.n>100000 || p.k<2 || p.k>6 ||
+       p.radius<4 || p.radius>160 || p.seed<1 || p.seed>2147483646 || p.rules.len()!=p.k*p.k { return false }
     for v in p.rules { if !v.is_finite() || v.abs()>1.0 { return false } }
     true
 }
@@ -68,7 +68,7 @@ pub fn create(move p: Preset) -> World {
     let n=p.n
     let a=Vec.filled(4*n,0.0f32)
     seed_state(mut a,p.seed,p.crowded)
-    World { p:move p,a:move a,b:Vec.filled(4*n,0.0f32),ids:Vec.filled(n,0u32),scratch:Vec.filled(8*(n+4),0.0f32),off:Vec.filled(3751,0u32) }
+    World { p:move p,a:move a,b:Vec.filled(4*n,0.0f32),ids:Vec.filled(n,0u32),scratch:Vec.filled(8*(n+4),0.0f32),off:Vec.filled(60001,0u32) }
 }
 
 pub fn replay(mut w: World) {
@@ -96,7 +96,8 @@ pub fn advance(mut w: World,engine:Option<gpu.Engine>) needs { std.tasks.Tasks,s
     let mid=std.sys.Clock.now()
     let done=false
     if w.mode==3 {
-        if engine is .Some(e) { done=gpu.step(e,w.a,mut w.b,w.p.rules,k,r,nx,ny,w.off,w.ids,spatial) }
+        // A small external engine may predate the large-scene grid.
+        if engine is .Some(e) { if w.p.n<=e.capacity && nx*ny+1<=e.capacity+3751 { done=gpu.step(e,w.a,mut w.b,w.p.rules,k,r,nx,ny,w.off,w.ids,spatial) } }
         if !done { w.mode=5 }
     }
     if w.mode==4 || w.mode==5 {

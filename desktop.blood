@@ -1,8 +1,10 @@
 namespace desktop
 
 priv fn control(mut s:Session,x:u64,y:u64,has_gpu:bool) needs { std.sys.Fs } {
+    if tool_control(mut s,x,y) { return }
     if y>=60 && y<92 {
         if x>=20 && x<544 { set_scene(mut s,(x-20)/132) }
+        if s.scene==6 { return }
         if x>=752 && x<848 {
             let data=std.json.encode<plasma.Preset>(s.w.p)
             s.notice=try { std.sys.Fs.write_atomic(s.file,data)?; "Exported to ${s.file}" }
@@ -16,18 +18,19 @@ priv fn control(mut s:Session,x:u64,y:u64,has_gpu:bool) needs { std.sys.Fs } {
                 if plasma.valid(p) {
                     s.w.p=p.clone()
                     s.selected=1
+                    s.scene=4
                     reset(mut s)
                     s.notice="Imported ${s.file}"
-                    s.scene=4
                 }
             }
         }
     }
-    if y>=676 && y<708 {
+    if y>=710 && y<742 {
         if x>=20 && x<130 { s.paused = !s.paused }
         if x>=140 && x<220 { s.paused=true; s.once=true }
         if x>=230 && x<328 { reset(mut s) }
     }
+    if s.scene==6 { life_control(mut s,x,y); return }
     if x<890 || x>1144 { return }
     let k=s.w.p.k
     if x>=916 && x<1144 && y>=102 && y<330 {
@@ -48,14 +51,15 @@ priv fn control(mut s:Session,x:u64,y:u64,has_gpu:bool) needs { std.sys.Fs } {
         }
         if field==1 {
             let n=s.w.p.n
-            let jump=if n<512 || (!more&&n==512) { 64u64 } else { 512u64 }
-            if more { s.w.p.n=if n+jump>32768 { 32768u64 } else { n+jump } }
+            let jump=if n>=16384 { 8192u64 } else if n<512 || (!more&&n==512) { 64u64 } else { 512u64 }
+            if more && s.w.p.crowded && n+jump>8192 { s.notice="Switch to uniform spawn to add more particles."; return }
+            if more { s.w.p.n=if n+jump>100000 { 100000u64 } else { n+jump } }
             else { s.w.p.n=if n<jump+64 { 64u64 } else { n-jump } }
             reset(mut s)
         }
         if field==2 {
             if more && s.w.p.radius<160 { s.w.p.radius+=1 }
-            if !more && s.w.p.radius>16 { s.w.p.radius-=1 }
+            if !more && s.w.p.radius>4 { s.w.p.radius-=1 }
         }
         if field==3 {
             if more && s.w.p.seed<2147483646 { s.w.p.seed+=1 }
@@ -63,12 +67,16 @@ priv fn control(mut s:Session,x:u64,y:u64,has_gpu:bool) needs { std.sys.Fs } {
             reset(mut s)
         }
     }
-    if y>=597 && y<629 { s.w.p.crowded= !s.w.p.crowded; reset(mut s); s.scene=4 }
+    if y>=597 && y<629 {
+        if !s.w.p.crowded && s.w.p.n>8192 { s.notice="Use 8,192 particles or fewer for crowded spawn."; return }
+        s.w.p.crowded= !s.w.p.crowded; reset(mut s); s.scene=4
+    }
     if y>=682 && y<714 { s.w.mode=(s.w.mode+1)%6; if !has_gpu && s.w.mode==3 { s.w.mode=4 } }
-    if y>=728 && y<760 { s.w.spatial= !s.w.spatial }
+    if y>=728 && y<760 && s.w.p.n<=8192 { s.w.spatial= !s.w.spatial }
 }
 
 priv fn app() needs { Mac,gpu.Driver,std.sys.Host,std.tasks.Tasks } fails { std.sys.IoError } {
+    if std.sys.Env.arg(0) is .Some("census") { census_run()?; return }
     let boot=std.sys.Clock.now()
     let pool=Mac.pool()
     defer Mac.drain(pool)
@@ -84,7 +92,7 @@ priv fn app() needs { Mac,gpu.Driver,std.sys.Host,std.tasks.Tasks } fails { std.
     Mac.center(win)
     Mac.show(win,0)
     Mac.activate(app,true)
-    let engine=gpu.open(32768)
+    let engine=gpu.open(100000)
     let has_gpu=engine is .Some(_)
     let s=session()
     let executable=std.sys.Process.self_path() ?? ""
@@ -98,6 +106,15 @@ priv fn app() needs { Mac,gpu.Driver,std.sys.Host,std.tasks.Tasks } fails { std.
     let frames=0u64
     let action=std.sys.Env.arg(0) ?? ""
     let testmode=action=="profile"
+    let paced=action=="paced"
+    let stress=action=="tide" || paced
+    let garden_test=action=="life"
+    let census=std.text.Builder.new()
+    census.push_str("tick,grazers,hunters,births,deaths,hunted\n")
+    if garden_test { begin_life(mut s) }
+    let deadline=start
+    let since=start
+    if stress { swarm(mut s) }
     if testmode && has_gpu { s.w.mode=3 }
     let counts:[u64;6]=[1000,5000,6144,10000,25000,32768]
     let trial=0u64
@@ -116,25 +133,75 @@ priv fn app() needs { Mac,gpu.Driver,std.sys.Host,std.tasks.Tasks } fails { std.
         loop {
             let .Some(e)=Mac.event(app,18446744073709551615u64,Mac.past(Mac.date_class()),ns("kCFRunLoopDefaultMode"),true) else { break }
             let kind=Mac.kind(e)
+            if (stress || garden_test || testmode) && (kind==1 || kind==6 || kind==22 || kind==10) {
+                if kind==10 && Mac.key(e)==12 { Mac.drain(inner); return }
+                continue
+            }
             if kind==10 {
                 let key=Mac.key(e)
                 if key==12 { quit=true }
                 if key==49 { s.paused= !s.paused }
                 if key==15 { reset(mut s) }
+                if key==29 { camera(mut s.pen,1.0,0.0,0.0) }
+                if key==24 { camera(mut s.pen,s.pen.zoom*1.25,414.0,276.0) }
+                if key==27 { camera(mut s.pen,s.pen.zoom*0.8,414.0,276.0) }
                 dirty=true
-            } else if kind==1 || kind==6 {
+            } else if kind==2 && s.pen.down {
+                s.pen.down=false
+                dirty=true
+            } else if kind==1 || kind==6 || kind==22 {
                 let pt=Mac.location(e)
                 let y=800.0-pt.y
-                if pt.x>=0.0 && y>=0.0 && (kind==1 || (y>=361.0 && y<400.0)) {
+                if kind==6 && s.pen.down {
+                    pointer(mut s.pen,clamp(pt.x.to_f32()-20.0,0.0,827.0),clamp(y.to_f32()-104.0,0.0,551.0),false)
+                    dirty=true
+                } else if pt.x>=20.0 && pt.x<848.0 && y>=104.0 && y<656.0 && kind!=6 {
+                    let x=pt.x.to_f32()-20.0
+                    let py=y.to_f32()-104.0
+                    if kind==22 { camera(mut s.pen,s.pen.zoom*clamp(1.0+Mac.scroll(e).to_f32()*0.04,0.75,1.25),x,py) }
+                    else { pointer(mut s.pen,x,py,true) }
+                    dirty=true
+                } else if pt.x>=0.0 && y>=0.0 && (kind==1 || (kind==6 && y>=361.0 && y<400.0)) {
                     control(mut s,pt.x.to_u64(),y.to_u64(),has_gpu)
                     dirty=true
                 } else { Mac.send(app,e) }
             } else { Mac.send(app,e) }
         }
+        if !s.pen.down && !s.pen.dab && !stress && !garden_test && !testmode {
+            let pt=Mac.mouse(win)
+            let x=pt.x.to_f32()-20.0
+            let y=696.0-pt.y.to_f32()
+            let inside=x>=0.0 && y>=0.0 && x<828.0 && y<552.0
+            if s.pen.hover!=inside || (inside && (x!=s.pen.x || y!=s.pen.y)) { dirty=true }
+            s.pen.hover=inside
+            if inside { s.pen.x=x; s.pen.y=y }
+        }
+        if stress {
+            let t=s.w.tick
+            let x=414.0+((t*4%1200).to_f32()-600.0).abs()-300.0
+            let y=276.0+((t*3%720).to_f32()-360.0).abs()-180.0
+            pointer(mut s.pen,x,y,t==0)
+        }
         if !s.paused || s.once || dirty {
-            if !s.paused || s.once { plasma.advance(mut s.w,engine); s.once=false }
+            if s.pen.dab || (s.pen.down && s.pen.tool!=7) {
+                if s.scene==6 && s.pen.tool==6 { garden(mut s.eco,mut s.w.a,s.pen) }
+                else { brush(mut s.w.a,s.w.p.k,mut s.pen) }
+                s.pen.dab=false
+                s.pen.dx=0.0
+                s.pen.dy=0.0
+            }
+            if !s.paused || s.once {
+                if s.scene==6 {
+                    let before=std.sys.Clock.now()
+                    life_step(mut s.eco,mut s.w.a,s.w.tick)
+                    s.w.force_ns=std.sys.Clock.now()-before
+                    s.w.tick+=1
+                } else { plasma.advance(mut s.w,engine) }
+                s.once=false
+            }
             let draw=std.sys.Clock.now()
-            if s.w.tick==0 || !s.paused || dirty { raster(mut s.pixels,s.w.a,s.w.p.k) }
+            if s.scene==6 { life_pixels(mut s.pixels,s.w.a,s.eco,s.pen) }
+            else { paint_field(mut s.pixels,s.w.a,s.w.p.k,s.pen) }
             present(viewer,win,mut s,false)
             let end=std.sys.Clock.now()
             if action=="startup" {
@@ -151,6 +218,36 @@ priv fn app() needs { Mac,gpu.Driver,std.sys.Host,std.tasks.Tasks } fails { std.
                 frames=0
             }
             dirty=false
+            if garden_test {
+                if s.w.tick==360 { present(viewer,win,mut s,true) }
+                if s.w.tick%60==0 {
+                    census.push_str("${s.w.tick},${s.eco.green},${s.eco.red},${s.eco.born},${s.eco.dead},${s.eco.eaten}\n")
+                }
+                if s.w.tick==1800 {
+                    std.sys.Fs.write_atomic("results/life.csv",census.view_of())?
+                    quit=true
+                }
+            }
+            if stress {
+                if s.w.tick==60 { since=end }
+                if s.w.tick>60 {
+                    let duration=end-now
+                    times.push(duration)
+                    sum+=duration
+                    raw.push_str("100000,${s.w.tick},${s.w.grid_ns},${s.w.force_ns},${s.draw_ns},$duration,${s.w.mode}\n")
+                }
+                if s.w.tick==660 {
+                    times.sort()
+                    let mean=sum/600
+                    let ok=mean<=16666667 && times[569]<=16666667
+                    summary.push_str("100000,${s.w.mode},$mean,${times[569]},${times[593]},${1000000000.0/mean.to_f64()},$ok\n")
+                    std.sys.Fs.write_atomic("results/$action.csv",summary.view_of())?
+                    std.sys.Fs.write_atomic("results/$action-frames.csv",raw.view_of())?
+                    std.sys.Fs.write_atomic("results/$action-clock.csv","frames,wall_ns,submissions_per_second\n600,${end-since},${600000000000.0/(end-since).to_f64()}\n")?
+                    if paced { present(viewer,win,mut s,true) }
+                    quit=true
+                }
+            }
             if testmode {
                 if trial==0 && s.w.tick==1 && (!has_gpu || s.w.mode==3) { std.sys.Fs.write_atomic("results/startup.txt","Entry to first submitted frame in ns    ${end-boot}\n")? }
                 if s.w.tick>20 {
@@ -173,8 +270,12 @@ priv fn app() needs { Mac,gpu.Driver,std.sys.Host,std.tasks.Tasks } fails { std.
             }
         }
         Mac.drain(inner)
-        let elapsed=std.sys.Clock.now()-now
-        if !testmode && elapsed<16666667 { std.sys.Clock.sleep(std.time.nanos(16666667-elapsed)) }
+        if !testmode && !garden_test && (!stress || paced) {
+            deadline+=16666667
+            let finish=std.sys.Clock.now()
+            if finish<deadline { std.sys.Clock.sleep(std.time.nanos(deadline-finish)) }
+            else if finish-deadline>16666667 { deadline=finish }
+        }
     }
     if testmode {
         assert trial==counts.len()
@@ -191,11 +292,11 @@ pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
 test "transport, live controls and replay" {
     provide { std.sys.SystemFs } {
         let s=session()
-        control(mut s,60,690,false)
+        control(mut s,60,720,false)
         assert s.paused
-        control(mut s,170,690,false)
+        control(mut s,170,720,false)
         assert s.once
-        control(mut s,280,690,false)
+        control(mut s,280,720,false)
         assert !s.once && s.paused && s.w.tick==0
         control(mut s,170,70,false)
         assert s.w.p.k==2 && s.w.p.n==4096

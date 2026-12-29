@@ -21,3 +21,18 @@ Frozen before measurements. Separate output under results/matched. Compare Blood
 2. Test fixed area at 1k, 5k, 10k and 25k, fixed density at 50k and 100k, and clustered stress at 5k. Restrict quadratic all-pairs to 1k and 5k. Add a sustained run on the 10k fixed-area case using 16 successive steps per block on the parallel SIMD path with double buffering. Start every language in a block at the same snapshot. Continue the trajectory across blocks.
 3. Warm each implementation three times per case. Randomize case order and shuffle all 24 permutations of language order with a fixed seed. Each language occupies each position six times. Report median ns per step, p95 and the median paired time ratio. Use the seventh and eighteenth sorted paired ratios as the two-sided distribution-free median interval (97.7% nominal coverage for 24 independent continuous observations). It describes within-run variation. Thermal drift and OS scheduling can correlate blocks.
 4. Preserve losses and the previous study. A matched kernel study cannot establish a maximum speed for each language. C and C++ intentionally share one implementation. Compare only corresponding stages, worker counts and scopes.
+
+### Interactive 100k and ecology checks
+
+Run from the checkout after building the app. Use a visible window on macOS. Each command replaces the corresponding results.
+
+    ./build/Plasma paced
+    ./build/Plasma tide
+    ./build/Plasma life
+    ./build/Plasma census
+
+The first two use the 100k tide preset, seed 7219, radius 6, four species, CPU parallel SIMD, one fixed step per frame and a moving size-64 vortex. The brush follows a repeating path through the same input and force routines as dragging. This exercises per-particle brush work, physics, rasterization and AppKit submission. The benchmark supplies coordinates programmatically and does not measure human input latency. The optimized rasterizer stamps one pixel per particle at this count and zoom. The physics solver visits all 100,000 particles. This scenario has different density, rules and rendering from the older Orbitals study.
+
+The first 60 frames warm up the app. The next 600 measure frame work from before the event loop through submission. The submission budget passes when both the mean and p95 are at most 16,666,667 ns. The clock file also measures elapsed time between submissions 60 and 660 including cleanup and pacing. The paced run uses 60 Hz deadlines. The tide run disables pacing. The capacity column in the summary is the reciprocal of mean work time. Use the clock file for sustained submission rate. Neither method measures display scanout. The measured window excludes PNG capture.
+
+Life runs the default reef for 1,800 ticks with drawing and writes a census each second. The headless census command runs 18,000 ticks for each regrowth setting (0, 3, 6), samples every 300 ticks and checks population accounting on every step. The default seed is 709. Outcomes illustrate this model and seed. No population is guaranteed to survive.

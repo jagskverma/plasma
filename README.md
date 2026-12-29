@@ -4,7 +4,7 @@ A particle-life playground for **Apple Silicon**, written in **Blood**. Change h
 
 ![Orbitals simulation with red, blue, gold and green particles gathering into moving clusters](results/orbitals.gif)
 
-*Orbitals · 6,144 particles · four species · seed 7219.* Captured from the simulation at 20 frames per second. [View the full app](results/preview.png)
+*Orbitals · 6,144 particles · four species · seed 7219.* Captured from the simulation at 20 frames per second. [100k tide](results/tide.png) · [Living reef](results/life.png)
 
 [Quick start](#quick-start) · [Controls](#controls) · [CPU benchmarks](#cpu-benchmarks) · [Implementation](#implementation) · [Full results](results/matched/REPORT.md)
 
@@ -21,6 +21,20 @@ open build/Plasma.app
 The build includes the Metal shader. The app runs independently of the compiler and benchmark toolchains. The local bundle has no Developer ID signature or notarization. Run `./ship test` to check the build.
 
 ## Controls
+
+Select **100k tide** and drag a vortex across the field. Gather a cloud with **Pull**, fling it with **Flick**, then click **Burst**. Use **Grab** to move particles directly, **Push** to clear a path, and **Brake** to slow the flow. **Ink** selects a species for **Paint**, which moves existing particles to your brush and keeps the population constant.
+
+Adjust **Size** and **Force** below the tools. Scroll over a point to zoom up to 12×, or use the + and − keys. Drag with **Pan** to explore. Press **0** or click the zoom value to return to the full field. Large scenes use the spatial grid above 8,192 particles. Crowded spawn is intended for smaller populations.
+
+### Living reef
+
+Select **Life / Living reef** to switch to a separate ecosystem with room for 3,000 organisms. Paint food, release grazers, introduce hunters or clear an area. Try setting regrowth to zero, then paint a single food patch to concentrate the survivors. The graph tracks both populations over the last 20 simulated seconds.
+
+Grazers eat renewable food. Hunters digest each catch before hunting again. Both species spend energy, age, reproduce and pass on speed with adjustable mutation. Faster organisms use more energy. Press **R** to restart the seeded reef. Particle recipe import and export apply only to the physics scenes.
+
+In a [five-minute simulation](results/ecology.csv) at default regrowth, 518 grazers and 6 hunters remained. With regrowth disabled both species died out. These outcomes depend on the seed and interventions.
+
+### Particle rules and playback
 
 Try **Coral chase**. Select a cell in the interaction matrix and drag the strength bar. The row species reacts to the column species. Reverse the two species to change the other direction independently. Positive values attract, negative values repel, and the short-range core always repels.
 
@@ -39,6 +53,17 @@ Try **Coral chase**. Select a cell in the interaction matrix and drag the streng
 Export replaces `~/Plasma-preset.json` in the app or `preset.json` in the CLI working directory. A recipe saves initial conditions and rules. To try the crowded stress scene, copy [crowd.json](crowd.json) to the preset path and select Import.
 
 The graph shows frame work against a 16.7 ms budget. The three timings cover grid construction, physics and drawing. Metal timing includes transfers and a completion wait. Playback slows when a step exceeds the budget.
+
+## 100k interactive performance
+
+On an Apple M5, **100k tide** sustained **59.99 frame submissions per second** with a moving vortex. The Blood parallel SIMD solver uses a radius of 6 and the renderer draws one pixel per particle at normal zoom. Larger radii, denser clusters and other solvers can cost more.
+
+| Run | Mean work | p95 | p99 | Submissions/s over elapsed time |
+|---|---:|---:|---:|---:|
+| [60 Hz pacing](results/paced-frames.csv) | 6.15 ms | 7.17 ms | 7.48 ms | [59.99](results/paced-clock.csv) |
+| [Uncapped](results/tide-frames.csv) | 5.65 ms | 6.15 ms | 6.50 ms | [176.42](results/tide-clock.csv) |
+
+Each run includes 60 warmup frames and 600 measured frames. Work includes brush simulation, physics, drawing and AppKit submission. Physical scanout and pointer latency are unmeasured. See [the protocol](BENCHMARK.md) to repeat these runs.
 
 ## CPU benchmarks
 

@@ -1,0 +1,228 @@
+namespace desktop
+
+priv struct Brush {
+    tool:u64 = 0
+    size:u64 = 64
+    power:u64 = 3
+    hover:bool = false
+    down:bool = false
+    dab:bool = false
+    x:f32 = 414.0
+    y:f32 = 276.0
+    dx:f32 = 0.0
+    dy:f32 = 0.0
+    zoom:f32 = 1.0
+    left:f32 = 0.0
+    top:f32 = 0.0
+    ink:u64 = 0
+    cursor:u64 = 0
+}
+
+priv fn clamp(x:f32,lo:f32,hi:f32) -> f32 {
+    if x<lo { lo } else if x>hi { hi } else { x }
+}
+
+priv fn camera(mut b:Brush,z:f32,x:f32,y:f32) {
+    let factor=clamp(z,1.0,12.0)
+    b.left=clamp(b.left+x/b.zoom-x/factor,0.0,828.0-828.0/factor)
+    b.top=clamp(b.top+y/b.zoom-y/factor,0.0,552.0-552.0/factor)
+    b.zoom=factor
+}
+
+priv fn pointer(mut b:Brush,x:f32,y:f32,start:bool) {
+    b.dx=if start { 0.0f32 } else { x-b.x }
+    b.dy=if start { 0.0f32 } else { y-b.y }
+    if b.tool==8 {
+        b.left=clamp(b.left-b.dx/b.zoom,0.0,828.0-828.0/b.zoom)
+        b.top=clamp(b.top-b.dy/b.zoom,0.0,552.0-552.0/b.zoom)
+    }
+    b.x=x
+    b.y=y
+    b.down=true
+    b.dab=true
+}
+
+priv fn brush(mut a:[f32],k:u64,mut b:Brush) {
+    let x=(b.left+b.x/b.zoom)*1200.0/828.0
+    let y=(b.top+b.y/b.zoom)*800.0/552.0
+    let radius=b.size.to_f32()*1200.0/(828.0*b.zoom)
+    let power=b.power.to_f32()
+    if b.tool==8 { return }
+    if b.tool==6 {
+        // Recycle a limited number of the chosen species, retaining stable IDs.
+        let n=a.len()/4
+        let ink=b.ink%k
+        let count=(n-1-ink)/k+1
+        for j in 0..b.power*5 {
+            let i=4*((b.cursor%count)*k+ink)
+            b.cursor+=1
+            let u=((b.cursor*379)%997).to_f32()/498.0-1.0
+            let v=((b.cursor*133)%991).to_f32()/495.0-1.0
+            a[i]=clamp(x+u*radius*0.62,0.0,1199.99)
+            a[i+1]=clamp(y+v*radius*0.62,0.0,799.99)
+            a[i+2]=u
+            a[i+3]=v
+        }
+        return
+    }
+    for i in 0..a.len()/4 {
+        let at=4*i
+        let u=a[at]-x
+        let v=a[at+1]-y
+        let d=u*u+v*v
+        if d>=radius*radius { continue }
+        let f=(1.0-d/(radius*radius))*power
+        let g=f/(d+9.0).sqrt()
+        let vx=a[at+2]
+        let vy=a[at+3]
+        if b.tool==0 { vx-=v*g*0.54; vy+=u*g*0.54 }
+        if b.tool==1 { vx-=u*g*0.52; vy-=v*g*0.52 }
+        if b.tool==2 || b.tool==7 {
+            let impulse=if b.tool==7 { 4.0f32 } else { 0.74f32 }
+            vx+=u*g*impulse; vy+=v*g*impulse
+        }
+        if b.tool==3 {
+            let weight=clamp(f*0.7,0.0,1.0)
+            a[at]=clamp(a[at]+b.dx*weight*1.45/b.zoom,0.0,1199.99)
+            a[at+1]=clamp(a[at+1]+b.dy*weight*1.45/b.zoom,0.0,799.99)
+            vx=b.dx*weight*0.24; vy=b.dy*weight*0.24
+        }
+        if b.tool==4 { vx+=b.dx*f*0.14; vy+=b.dy*f*0.14 }
+        if b.tool==5 { vx=0.0; vy=0.0 }
+        a[at+2]=clamp(vx,-12.0,12.0)
+        a[at+3]=clamp(vy,-12.0,12.0)
+    }
+}
+
+priv fn swarm(mut s:Session) {
+    s.w.p=plasma.preset(0)
+    s.w.p.n=100000
+    s.w.p.radius=6
+    s.w.p.rules=[0.12,0.45,-0.17,-0.38,-0.38,0.12,0.45,-0.17,-0.17,-0.38,0.12,0.45,0.45,-0.17,-0.38,0.12]
+    s.w.mode=5
+    s.w.spatial=true
+    s.selected=1
+    s.scene=5
+    reset(mut s)
+}
+
+priv fn tool_name(i:u64) -> str {
+    let names:[str;9]=["Vortex","Pull","Push","Grab","Flick","Brake","Paint","Burst","Pan"]
+    names[i].clone()
+}
+
+priv fn tool_control(mut s:Session,x:u64,y:u64) -> bool {
+    if y>=15 && y<47 && x>=406 && x<582 { begin_life(mut s); return true }
+    if y>=60 && y<92 && x>=548 && x<648 { swarm(mut s); return true }
+    if y>=666 && y<698 && x>=20 && x<848 {
+        s.pen.tool=(x-20)/92
+        s.notice="Drag to ${tool_name(s.pen.tool)}   ·   Scroll to zoom   ·   0 resets view"
+        return true
+    }
+    if y>=710 && y<742 && x>=340 && x<848 {
+        if x<376 && s.pen.size>16 { s.pen.size-=8 }
+        if x>=454 && x<490 && s.pen.size<176 { s.pen.size+=8 }
+        if x>=500 && x<536 && s.pen.power>1 { s.pen.power-=1 }
+        if x>=610 && x<646 && s.pen.power<7 { s.pen.power+=1 }
+        if x>=654 && x<750 { s.pen.ink=(s.pen.ink+1)%s.w.p.k; s.pen.tool=6 }
+        if x>=760 { camera(mut s.pen,1.0,0.0,0.0) }
+        return true
+    }
+    return false
+}
+
+priv fn palette(ctx:u64,s:Session) needs { Mac } {
+    button(ctx,548.0,60.0,96.0,"100k tide",s.scene==5)
+    for i in 0u64..9 { button(ctx,20.0+i.to_f64()*92.0,666.0,88.0,tool_name(i),s.pen.tool==i) }
+    button(ctx,340.0,710.0,34.0,"−",false)
+    text("Size ${s.pen.size}",381.0,717.0,14.0,WHITE)
+    button(ctx,454.0,710.0,34.0,"+",false)
+    button(ctx,500.0,710.0,34.0,"−",false)
+    text("Force ${s.pen.power}",541.0,717.0,14.0,WHITE)
+    button(ctx,610.0,710.0,34.0,"+",false)
+    button(ctx,654.0,710.0,94.0,if s.scene==6 { "Life ink" } else { "Ink" },false)
+    if s.scene!=6 { rect(ctx,706.0,718.0,30.0,16.0,color(s.pen.ink%s.w.p.k)) }
+    button(ctx,758.0,710.0,90.0,"${number(s.pen.zoom)}×",false)
+}
+
+priv fn paint_field(mut pixels:[u32],a:[f32],k:u64,b:Brush) {
+    if b.zoom==1.0 && a.len()<=48000 {
+        raster(mut pixels,a,k)
+        return
+    }
+    for i in 0..pixels.len() {
+        let p=pixels[i]
+        pixels[i]=0xff030408+((p&0xfefefe)>>1)
+    }
+    for i in 0..a.len()/4 {
+        let x=(a[4*i]*0.69-b.left)*b.zoom
+        let y=(a[4*i+1]*0.69-b.top)*b.zoom
+        if x<0.0 || y<0.0 || x>=828.0 || y>=552.0 { continue }
+        let j=x.to_u64()+y.to_u64()*828
+        let c=0xff000000|color(i%k)
+        pixels[j]=c
+        if (b.zoom>1.4 || a.len()<240000) && x<827.0 && y<551.0 {
+            pixels[j+1]=c; pixels[j+828]=c; pixels[j+829]=c
+        }
+    }
+}
+
+priv fn ring(mut canvas:[u32],b:Brush) {
+    if b.tool==8 { return }
+    let r=b.size.to_f32()
+    for j in 0..b.size*2+1 {
+        let u=j.to_f32()-r
+        let v=(r*r-u*u).abs().sqrt()
+        for i in 0u64..4 {
+            let d=if i%2==0 { v } else { -v }
+            let x=b.x+(if i<2 { u } else { d })
+            let y=b.y+(if i<2 { d } else { u })
+            if x>=0.0 && x<828.0 && y>=0.0 && y<552.0 {
+                canvas[20+x.to_u64()+1180*(104+y.to_u64())]=0xffd1fa79
+            }
+        }
+    }
+}
+
+test "brush impulses, fixed particle count, zoom and pan" {
+    let b=Brush { tool:0 }
+    pointer(mut b,414.0,276.0,true)
+    let particles:Vec<f32>=[620.0,400.0,0.0,0.0,900.0,410.0,0.0,0.0]
+    brush(mut particles,2,mut b)
+    assert particles[3]>0.0 && particles[7]==0.0
+    b.tool=1
+    brush(mut particles,2,mut b)
+    assert particles[2]<0.0
+    b.tool=5
+    brush(mut particles,2,mut b)
+    assert particles[2]==0.0 && particles[3]==0.0
+    b.tool=7
+    brush(mut particles,2,mut b)
+    assert particles[2]>0.0
+    b.tool=6
+    b.ink=1
+    brush(mut particles,2,mut b)
+    assert particles.len()==8 && particles[4]<700.0 && particles[0]==620.0
+    camera(mut b,3.0,414.0,276.0)
+    assert b.left+414.0/b.zoom==414.0
+    b.tool=8
+    pointer(mut b,500.0,300.0,false)
+    assert b.left<276.0
+    camera(mut b,1.0,0.0,0.0)
+    assert b.left==0.0 && b.top==0.0
+}
+
+test "100k preset fits the finest grid and replays" {
+    let s=session()
+    swarm(mut s)
+    assert plasma.valid(s.w.p) && s.w.spatial && s.w.p.n==100000
+    s.w.p.radius=4
+    plasma.grid(s.w.a,300,200,mut s.w.off,mut s.w.ids)
+    assert s.w.off[60000]==100000
+    let x=s.w.a[0]
+    s.w.a[0]=0.0
+    reset(mut s)
+    assert s.w.a[0]==x
+    s.w.p.n+=1
+    assert !plasma.valid(s.w.p)
+}

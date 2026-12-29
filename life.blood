@@ -1,0 +1,309 @@
+namespace desktop
+
+// A bounded arena. Slots are stable across births and deaths. Zero fuel
+// means the slot is available. A cell indexes one grazer for local hunting.
+priv struct Habitat {
+    food:Vec<f32>
+    prey:Vec<u64>
+    fuel:Vec<f32>
+    speed:Vec<f32>
+    age:Vec<u64>
+    digest:Vec<u64>
+    hunter:Vec<bool>
+    rand:u64 = 709
+    free:u64 = 0
+    green:u64 = 0
+    red:u64 = 0
+    born:u64 = 0
+    dead:u64 = 0
+    eaten:u64 = 0
+    rain:u64 = 3
+    mutation:u64 = 3
+    live:Vec<u64>
+    hunt:Vec<u64>
+}
+
+priv fn habitat() -> Habitat {
+    Habitat { food:Vec.filled(2400,4.0f32),prey:Vec.filled(2400,3000u64),
+        fuel:Vec.filled(3000,0.0f32),speed:Vec.filled(3000,1.0f32),age:Vec.filled(3000,0u64),
+        digest:Vec.filled(3000,0u64),hunter:Vec.filled(3000,false),live:Vec.filled(120,0u64),hunt:Vec.filled(120,0u64) }
+}
+
+priv fn noise(mut h:Habitat) -> f32 {
+    h.rand=h.rand*48271%2147483647
+    h.rand.to_f32()/2147483648.0
+}
+
+priv fn spawn(mut h:Habitat,mut a:[f32],x:f32,y:f32,hunter:bool,speed:f32,fuel:f32) -> bool {
+    if h.green+h.red>=3000 { return false }
+    while h.fuel[h.free]>0.0 { h.free=(h.free+1)%3000 }
+    let i=h.free
+    h.free=(i+1)%3000
+    h.fuel[i]=fuel
+    h.hunter[i]=hunter
+    h.speed[i]=clamp(speed,0.5,2.0)
+    h.age[i]=0
+    h.digest[i]=0
+    a[4*i]=clamp(x,0.0,1199.99)
+    a[4*i+1]=clamp(y,0.0,799.99)
+    a[4*i+2]=noise(mut h)*2.0-1.0
+    a[4*i+3]=noise(mut h)*2.0-1.0
+    if hunter { h.red+=1 } else { h.green+=1 }
+    true
+}
+
+priv fn remove_agent(mut h:Habitat,i:u64) {
+    h.fuel[i]=0.0
+    h.dead+=1
+    if h.hunter[i] { h.red-=1 } else { h.green-=1 }
+}
+
+priv fn begin_life(mut s:Session) {
+    s.scene=6
+    s.w.p=plasma.preset(0)
+    s.w.p.n=3000
+    plasma.replay(mut s.w)
+    s.pen=Brush { tool:6 }
+    s.once=false
+    s.eco=habitat()
+    for i in 0u64..2400 { s.eco.food[i]=noise(mut s.eco)*6.0 }
+    for i in 0u64..540 {
+        let x=noise(mut s.eco)*1200.0
+        let y=noise(mut s.eco)*800.0
+        let speed=0.8+noise(mut s.eco)*0.4
+        let fuel=20.0+noise(mut s.eco)*32.0
+        let _=spawn(mut s.eco,mut s.w.a,x,y,i%27==0,speed,fuel)
+    }
+    s.notice="Paint food or add a species. R restarts the ecosystem."
+}
+
+priv fn cross(v:f32,len:f32) -> f32 {
+    let p=if v<0.0 { v+len } else { v }
+    if p>=len { p-len } else { p }
+}
+
+priv fn life_step(mut h:Habitat,mut a:[f32],tick:u64) {
+    for c in 0u64..2400 {
+        h.prey[c]=3000
+        h.food[c]=clamp(h.food[c]+h.rain.to_f32()*0.004,0.0,8.0)
+    }
+    for i in 0u64..3000 {
+        if h.fuel[i]>0.0 && !h.hunter[i] {
+            let cell=a[4*i].to_u64()/20+60*(a[4*i+1].to_u64()/20)
+            h.prey[cell]=i
+        }
+    }
+    for i in 0u64..3000 {
+        if h.fuel[i]<=0.0 { continue }
+        let x=a[4*i]
+        let y=a[4*i+1]
+        let cx=x.to_u64()/20
+        let cy=y.to_u64()/20
+        let c=cx+60*cy
+        let hunt=h.hunter[i]
+        let vx=a[4*i+2]*0.97+noise(mut h)*0.28-0.14
+        let vy=a[4*i+3]*0.97+noise(mut h)*0.28-0.14
+        let speed=h.speed[i]
+        let cost=0.022+speed*speed*0.018
+        if hunt {
+            let best=3000u64
+            let dist=1100.0f32
+            if h.digest[i]>0 { h.digest[i]-=1 } else {
+                for j in 0u64..9 {
+                    let q=h.prey[(cx+59+j%3)%60+60*((cy+39+j/3)%40)]
+                    if q>=3000 || h.fuel[q]<=0.0 || h.hunter[q] { continue }
+                    let dx=a[4*q]-x
+                    let dy=a[4*q+1]-y
+                    let d=dx*dx+dy*dy
+                    if d<dist { dist=d; best=q }
+                }
+            }
+            if best<3000 {
+                if dist<49.0 {
+                    remove_agent(mut h,best)
+                    h.eaten+=1
+                    h.digest[i]=48
+                    h.fuel[i]+=7.5
+                } else {
+                    vx+=(a[4*best]-x)*0.025
+                    vy+=(a[4*best+1]-y)*0.025
+                }
+            }
+            cost+=0.045
+        } else {
+            let bite=if h.food[c]>0.11 { 0.11f32 } else { h.food[c] }
+            h.food[c]-=bite
+            h.fuel[i]+=bite
+            vx+=(h.food[(cx+1)%60+cy*60]-h.food[(cx+59)%60+cy*60])*0.023
+            vy+=(h.food[cx+60*((cy+1)%40)]-h.food[cx+60*((cy+39)%40)])*0.023
+        }
+        h.age[i]+=1
+        if h.fuel[i]<=cost || h.age[i]>2800 {
+            remove_agent(mut h,i)
+            continue
+        }
+        h.fuel[i]-=cost
+        if h.fuel[i]>=62.0 && h.age[i]>90 && h.green+h.red<3000 {
+            let trait_speed=speed+(noise(mut h)-0.5)*h.mutation.to_f32()*0.06
+            if spawn(mut h,mut a,x+3.0,y+3.0,hunt,trait_speed,30.0) {
+                h.born+=1
+                h.fuel[i]-=32.0
+            }
+        }
+        let limit=if hunt { speed*1.5 } else { speed }
+        let length=(vx*vx+vy*vy).sqrt()
+        let scale=if length>limit { limit/length } else { 1.0f32 }
+        a[4*i]=cross(x+vx*scale,1200.0)
+        a[4*i+1]=cross(y+vy*scale,800.0)
+        a[4*i+2]=vx*scale
+        a[4*i+3]=vy*scale
+    }
+    if tick%10==0 {
+        for j in 1u64..120 { h.live[j-1]=h.live[j]; h.hunt[j-1]=h.hunt[j] }
+        h.live[119]=h.green
+        h.hunt[119]=h.red
+    }
+}
+
+priv fn garden(mut h:Habitat,mut a:[f32],b:Brush) {
+    let x=(b.left+b.x/b.zoom)/0.69
+    let y=(b.top+b.y/b.zoom)/0.69
+    let radius=b.size.to_f32()/(0.69*b.zoom)
+    if b.ink==0 || b.ink==3 {
+        for c in 0u64..2400 {
+            let dx=(c%60).to_f32()*20.0+10.0-x
+            let dy=(c/60).to_f32()*20.0+10.0-y
+            if dx*dx+dy*dy<radius*radius+200.0 {
+                h.food[c]=if b.ink==0 { 8.0f32 } else { 0.0f32 }
+            }
+        }
+        if b.ink==3 {
+            for i in 0u64..3000 {
+                let dx=a[4*i]-x
+                let dy=a[4*i+1]-y
+                if h.fuel[i]>0.0 && dx*dx+dy*dy<radius*radius { remove_agent(mut h,i) }
+            }
+        }
+    } else {
+        for i in 0..b.power {
+            let dx=(noise(mut h)-0.5)*radius
+            let dy=(noise(mut h)-0.5)*radius
+            let _=spawn(mut h,mut a,x+dx,y+dy,b.ink==2,1.0,40.0)
+        }
+    }
+}
+
+priv fn life_pixels(mut pixels:[u32],a:[f32],h:Habitat,b:Brush) {
+    for y in 0u64..552 {
+        let row=60*((b.top+y.to_f32()/b.zoom)/13.8).to_u64()
+        for x in 0u64..828 {
+            let cell=row+((b.left+x.to_f32()/b.zoom)/13.8).to_u64()
+            let f=(h.food[cell]*3.0).to_u32()
+            pixels[y*828+x]=0xff070b14+f*0x00010302
+        }
+    }
+    for i in 0u64..3000 {
+        if h.fuel[i]<=0.0 { continue }
+        let x=(a[4*i]*0.69-b.left)*b.zoom
+        let y=(a[4*i+1]*0.69-b.top)*b.zoom
+        if x<5.0 || x>=823.0 || y<5.0 || y>=547.0 { continue }
+        let j=x.to_u64()+y.to_u64()*828
+        let c=if h.hunter[i] { 0xffff6654u32 } else { 0xff99fac2u32 }
+        let r=if h.hunter[i] { 4u64 } else if h.fuel[i]>40.0 { 3u64 } else { 2u64 }
+        for v in 0..2*r+1 {
+            for u in 0..2*r+1 {
+                let dx=u.to_i64()-r.to_i64()
+                let dy=v.to_i64()-r.to_i64()
+                if dx*dx+dy*dy<=(r*r).to_i64() { pixels[j+v*828+u-r*829]=c }
+            }
+        }
+        pixels[j]=if h.fuel[i]<12.0 { 0xff30182eu32 } else { 0xffffffffu32 }
+    }
+}
+
+priv fn life_control(mut s:Session,x:u64,y:u64) {
+    if x<890 || x>=1144 { return }
+    if y>=292 && y<476 {
+        s.pen.ink=(y-292)/46
+        s.pen.tool=6
+    }
+    if x>=1064 && y>=490 && y<582 {
+        let more=x>=1107
+        if y<536 {
+            if more && s.eco.rain<8 { s.eco.rain+=1 }
+            if !more && s.eco.rain>0 { s.eco.rain-=1 }
+        } else {
+            if more && s.eco.mutation<8 { s.eco.mutation+=1 }
+            if !more && s.eco.mutation>0 { s.eco.mutation-=1 }
+        }
+    }
+}
+
+priv fn life_panel(ctx:u64,s:Session) needs { Mac } {
+    let h=s.eco
+    text("Living reef",892.0,28.0,21.0,WHITE)
+    text("Grazers   ${h.green}",892.0,72.0,15.0,0x99fac2)
+    text("Hunters   ${h.red}",1028.0,72.0,15.0,0xff6654)
+    rect(ctx,892.0,106.0,250.0,98.0,INK)
+    let peak=50u64
+    for i in 0u64..120 { if h.live[i]>peak { peak=h.live[i] }; if h.hunt[i]>peak { peak=h.hunt[i] } }
+    for i in 0u64..120 {
+        let x=896.0+i.to_f64()*2.0
+        rect(ctx,x,199.0-88.0*h.live[i].to_f64()/peak.to_f64(),2.0,3.0,0x99fac2)
+        rect(ctx,x,199.0-88.0*h.hunt[i].to_f64()/peak.to_f64(),2.0,3.0,0xff6654)
+    }
+    text("Born   ${h.born}     Died   ${h.dead}",892.0,213.0,14.0,WHITE)
+    text("Hunted   ${h.eaten}     Peak   $peak",892.0,237.0,14.0,SOFT)
+    let labels:[str;4]=["Grow food","Release grazers","Release hunters","Clear life and food"]
+    for i in 0u64..4 { button(ctx,892.0,292.0+i.to_f64()*46.0,250.0,labels[i],s.pen.tool==6 && s.pen.ink==i) }
+    text("Regrowth    ${h.rain}",892.0,495.0,15.0,WHITE)
+    text("Mutation    ${h.mutation}",892.0,541.0,15.0,WHITE)
+    for i in 0u64..2 {
+        button(ctx,1064.0,490.0+i.to_f64()*46.0,34.0,"−",false)
+        button(ctx,1107.0,490.0+i.to_f64()*46.0,34.0,"+",false)
+    }
+    text("Green cells grow food.",892.0,608.0,15.0,SOFT)
+    text("Grazers feed and reproduce.",892.0,636.0,15.0,SOFT)
+    text("Hunters eat grazers.",892.0,664.0,15.0,SOFT)
+    text("Speed is inherited. Moving",892.0,708.0,15.0,SOFT)
+    text("faster costs more energy.",892.0,732.0,15.0,SOFT)
+}
+
+priv fn census_run() needs { std.sys.Host } fails { std.sys.IoError } {
+    let stats=std.text.Builder.new()
+    stats.push_str("regrowth,tick,grazers,hunters,births,deaths,hunted\n")
+    for r in 0u64..3 {
+        let s=session()
+        begin_life(mut s)
+        s.eco.rain=3*r
+        for i in 0u64..18000 {
+            life_step(mut s.eco,mut s.w.a,i)
+            assert s.eco.green+s.eco.red+s.eco.dead==540+s.eco.born
+            if i%300==299 {
+                stats.push_str("${s.eco.rain},${i+1},${s.eco.green},${s.eco.red},${s.eco.born},${s.eco.dead},${s.eco.eaten}\n")
+            }
+        }
+    }
+    std.sys.Fs.write_atomic("results/ecology.csv",stats.view_of())?
+}
+
+test "life census, predation, birth, seeded replay and planting" {
+    let s=session()
+    begin_life(mut s)
+    for t in 0u64..600 { life_step(mut s.eco,mut s.w.a,t) }
+    assert s.eco.born>0 && s.eco.eaten>0 && s.eco.green+s.eco.red+s.eco.dead==540+s.eco.born
+    let copy=s.w.a.clone()
+    reset(mut s)
+    for t in 0u64..600 { life_step(mut s.eco,mut s.w.a,t) }
+    assert copy==s.w.a
+    let before=s.eco.red
+    s.pen.ink=2
+    garden(mut s.eco,mut s.w.a,s.pen)
+    assert s.eco.red==before+s.pen.power
+    s.pen.ink=3
+    garden(mut s.eco,mut s.w.a,s.pen)
+    assert s.eco.red<=before && s.eco.food[1230]==0.0
+    s.pen.ink=0
+    garden(mut s.eco,mut s.w.a,s.pen)
+    assert s.eco.food[1230]==8.0
+}
