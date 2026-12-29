@@ -1,0 +1,88 @@
+namespace plasma
+
+// State is packed xy, velocity xy. Species is particle index modulo k.
+pub fn seed_state(mut state: [f32], seed: u64, crowded: bool) {
+    let s = seed
+    for i in 0..state.len() / 4 {
+        s = (s * 48271) % 2147483647
+        let x = s.to_f32() / 2147483648.0
+        s = (s * 48271) % 2147483647
+        let y = s.to_f32() / 2147483648.0
+        state[4*i] = if crowded { 4.0 + x * 10.0 } else { x * 1199.999 }
+        state[4*i+1] = if crowded { 4.0 + y * 10.0 } else { y * 799.999 }
+        state[4*i+2] = 0.0
+        state[4*i+3] = 0.0
+    }
+}
+
+priv fn cell(x: f32, length: f32, count: u64) -> u64 {
+    (x * count.to_f32() / length).to_u64() % count
+}
+
+// Count, prefix sum, then fill backwards so each bin is in index order.
+pub fn grid(a: [f32], nx: u64, ny: u64, mut offsets: [u32], mut ids: [u32]) {
+    let n = a.len()/4
+    for c in 0..nx*ny+1 { offsets[c] = 0 }
+    for i in 0..n {
+        let c = cell(a[4*i],1200.0,nx) + nx*cell(a[4*i+1],800.0,ny)
+        offsets[c] += 1
+    }
+    for c in 1u64..nx*ny+1 { offsets[c] += offsets[c-1] }
+    // Recompute cell to avoid a scratch array.
+    for t in 0..n {
+        let i = n-1-t
+        let c = cell(a[4*i],1200.0,nx) + nx*cell(a[4*i+1],800.0,ny)
+        offsets[c] -= 1
+        ids[offsets[c].to_u64()] = i.to_u32()
+    }
+}
+
+priv fn delta(d: f32, w: f32) -> f32 {
+    if d > w*0.5 { d-w } else if d < -w*0.5 { d+w } else { d }
+}
+
+priv fn wrap(x: f32, w: f32) -> f32 {
+    let v = if x < 0.0 { x+w } else { x }
+    if v >= w { v-w } else { v }
+}
+
+pub fn step(a: [f32], mut b: [f32], rules: [f32], k: u64, r: f32,
+            nx: u64, ny: u64, offsets: [u32], ids: [u32], spatial: bool) {
+    let n = a.len()/4
+    let bins = if spatial { 9u64 } else { 1u64 }
+    for i in 0..n {
+        let x = a[4*i]
+        let y = a[4*i+1]
+        let cx = cell(x,1200.0,nx)
+        let cy = cell(y,800.0,ny)
+        let ax = 0.0f32
+        let ay = 0.0f32
+        for h in 0..bins {
+            let c = (cx+nx+h%3-1)%nx + nx*((cy+ny+h/3-1)%ny)
+            let lo = if spatial { offsets[c].to_u64() } else { 0u64 }
+            let hi = if spatial { offsets[c+1].to_u64() } else { n }
+            for q in lo..hi {
+                let j = if spatial { ids[q].to_u64() } else { q }
+                let dx = delta(a[4*j]-x,1200.0)
+                let dy = delta(a[4*j+1]-y,800.0)
+                let d2 = dx*dx + dy*dy
+                if d2 > 0.000001 && d2 < r*r {
+                    let d = d2.sqrt()
+                    let u = d/r
+                    let f = if u < 0.18 { u/0.18-1.0 }
+                        else { rules[(i%k)*k+j%k]*(1.0-((u-0.59)/0.41).abs()) }
+                    ax += dx*(f/d)
+                    ay += dy*(f/d)
+                }
+            }
+        }
+        let vx = a[4*i+2]*0.88 + ax*0.085
+        let vy = a[4*i+3]*0.88 + ay*0.085
+        let speed = (vx*vx+vy*vy).sqrt()
+        let scale = if speed > 6.0 { 6.0/speed } else { 1.0f32 }
+        b[4*i] = wrap(x+vx*scale,1200.0)
+        b[4*i+1] = wrap(y+vy*scale,800.0)
+        b[4*i+2] = vx*scale
+        b[4*i+3] = vy*scale
+    }
+}

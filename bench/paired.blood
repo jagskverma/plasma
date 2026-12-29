@@ -1,0 +1,178 @@
+namespace study
+
+priv fn shuffle(mut indices:Vec<u64>,mut seed:u64) {
+    for i in 0..indices.len() {
+        seed=seed*48271%2147483647
+        indices.swap(i,i+seed%(indices.len()-i))
+    }
+}
+
+priv fn orders(mut seed:u64) -> Vec<Vec<u64>> {
+    let perms:Vec<Vec<u64>>=[]
+    for a in 0u64..4 {
+        for b in 0u64..4 {
+            for c in 0u64..4 {
+                if a!=b && a!=c && b!=c { perms.push([a,b,c,6-a-b-c]) }
+            }
+        }
+    }
+    let seq:Vec<u64>=[]
+    for i in 0u64..24 { seq.push(i) }
+    shuffle(mut seq,mut seed)
+    let result:Vec<Vec<u64>>=[]
+    for i in seq { result.push(perms[i].clone()) }
+    result
+}
+
+test "paired blocks balance every order position" {
+    let seed=7043u64
+    let perms=orders(mut seed)
+    assert perms.len()==24
+    for i in 0u64..24 {
+        for j in 0..i { assert perms[i]!=perms[j] }
+    }
+    for rank in 0u64..4 {
+        for f in 0u64..4 {
+            let count=0u64
+            for perm in perms { if perm[rank]==f { count+=1 } }
+            assert count==6
+        }
+    }
+}
+
+// Darwin rusage_info_v6. Read outside the timed region on all four paths.
+priv fn counters() -> (u64,u64,i64) needs { Native } {
+    let info:[u64;64]=[0;64]
+    let time:[i64;32]=[0;32]
+    assert Native.info(Native.pid(),6,mut info)==0
+    assert Native.usage(0,mut time)==0
+    (info[31],info[32],(time[0]+time[2])*1000000+time[1]+time[3])
+}
+
+priv struct Trial { scene:str, n:u64, mode:u64, steps:u64=1 }
+
+priv fn cases() -> Vec<Trial> {
+    let all:Vec<Trial>=[]
+    let counts:[u64;7]=[1000,5000,10000,25000,50000,100000,5000]
+    for i in 0u64..7 {
+        for mode in 0u64..7 {
+            if mode==0 && counts[i]>5000 { continue }
+            let scene=if i==6 { "cluster" } else if i>=4 { "density" } else { "area" }
+            all.push(Trial { scene:move scene,n:counts[i],mode })
+        }
+    }
+    all.push(Trial { scene:"evolving",n:10000,mode:6,steps:16 })
+    all
+}
+
+priv fn median_ns(mut samples:Vec<u64>) -> f64 {
+    assert samples.len()==24
+    samples.sort()
+    (samples[11]+samples[12]).to_f64()/2.0
+}
+
+// Ratio direction is always baseline time / candidate time, paired by block.
+// Keep full precision until after the order statistics.
+priv fn interval(base:[u64],candidate:[u64]) -> (f64,f64,f64) {
+    let ratios:Vec<f64>=[]
+    for i in 0u64..24 {
+        let v=base[i].to_f64()/candidate[i].to_f64()
+        ratios.push(v)
+        let j=i
+        while j>0 && ratios[j-1]>ratios[j] {
+            ratios.swap(j,j-1)
+            j-=1
+        }
+    }
+    ((ratios[11]+ratios[12])*0.5,ratios[6],ratios[17])
+}
+
+priv fn measure(libs:[Impl],spec:Trial,mut seed:u64,mut raw:std.text.Builder,mut table:std.text.Builder)
+    needs { Native,Local,Ranges,std.tasks.Tasks,std.sys.Host } {
+    let d=fixture(spec.n,spec.scene)
+    let initial=d.a.clone()
+    let expected=fixture(spec.n,spec.scene)
+    let seq=orders(mut seed)
+    let group="${spec.scene},${spec.n},${label(spec.mode)}"
+    let threads=if spec.mode>=5 { std.tasks.Tasks.width() } else { 1u64 }
+    std.sys.Stdio.eprintln(group)
+    let times:Vec<Vec<u64>> = Vec.filled(4,[])
+    let counts:Vec<Vec<u64>> = Vec.filled(4,[])
+    let cycles:Vec<Vec<u64>> = Vec.filled(4,[])
+    let cpu:Vec<Vec<u64>> = Vec.filled(4,[])
+    let position=0.0f32
+    let velocity=0.0f32
+    for warm in 0u64..3 {
+        for i in seq[warm] {
+            let _=std.slice.copy_from(mut d.a,initial)
+            matched_step(libs[i],spec.mode,mut d)
+        }
+    }
+    // This seed does not move during snapshot trials. A sustained block
+    // instead continues from the previous block's verified endpoint.
+    for block in 0u64..24 {
+        if block==0 || spec.steps>1 {
+            for _ in 0..spec.steps {
+                // Independent, original scalar grid in the same bin order.
+                let w:[f32;9]=[0.55,0.9,-0.6,-0.8,0.48,0.8,0.85,-0.7,0.46]
+                if spec.mode!=0 { plasma.grid(expected.a,expected.nx,expected.ny,mut expected.off,mut expected.ids) }
+                plasma.step(expected.a,mut expected.b,w,3,expected.r,expected.nx,expected.ny,
+                            expected.off,expected.ids,spec.mode!=0)
+                std.mem.swap(mut expected.a,mut expected.b)
+            }
+        }
+        for slot in 0u64..4 {
+            let i=seq[block][slot]
+            let f=libs[i]
+            let _=std.slice.copy_from(mut d.a,initial)
+            let (ins0,cy0,cpu0)=counters()
+            let start=std.sys.Clock.now()
+            for _ in 0..spec.steps { matched_step(f,spec.mode,mut d) }
+            let dt=std.sys.Clock.now()-start
+            let (ins1,cy1,cpu1)=counters()
+            let (p,v)=verify_values(expected.a,d.a)
+            if p>position { position=p }
+            if v>velocity { velocity=v }
+            assert dt>0
+            let ins=ins1-ins0
+            let cy=cy1-cy0
+            let us=(cpu1-cpu0).to_u64()
+            times[i].push(dt)
+            counts[i].push(ins)
+            cycles[i].push(cy)
+            cpu[i].push(us)
+            raw.push_str("$group,$threads,$block,$slot,${lang(i)},${spec.steps},$dt,$ins,$cy,$us,$p,$v\n")
+        }
+        if spec.steps>1 { let _=std.slice.copy_from(mut initial,expected.a) }
+    }
+    let divisor=spec.steps.to_f64()
+    for i in 0u64..4 {
+        let s=times[i].clone()
+        let ns=median_ns(mut s)/divisor
+        let p95=s[22].to_f64()/divisor
+        let ins=median_ns(mut counts[i])/divisor
+        let cy=median_ns(mut cycles[i])/divisor
+        let us=median_ns(mut cpu[i])/divisor
+        for j in 0u64..4 {
+            let (ratio,low,high)=interval(times[j],times[i])
+            table.push_str("$group,$threads,${lang(i)},$ns,$p95,$ins,$cy,$us,${lang(j)},$ratio,$low,$high,$position,$velocity\n")
+        }
+    }
+}
+
+priv fn sweep_matched(libs:[Impl]) needs { Native,Local,Ranges,std.tasks.Tasks,std.sys.Host } fails { std.sys.IoError } {
+    let seed=7043u64
+    let specs=cases()
+    let order:Vec<u64>=[]
+    for i in 0..specs.len() { order.push(i) }
+    shuffle(mut order,mut seed)
+    let raw=std.text.Builder.new()
+    raw.push_str("scene,n,stage,threads,block,slot,language,steps,total_ns,instructions,cycles,cpu_us,pos_err,vel_err\n")
+    let table=std.text.Builder.new()
+    table.push_str("scene,n,stage,threads,language,median_ns,p95_ns,median_instructions,median_cycles,median_cpu_us,baseline,paired_speedup,ci_low,ci_high,case_pos_err,case_vel_err\n")
+    for i in order {
+        measure(libs,specs[i],mut seed,mut raw,mut table)
+        std.sys.Fs.write_atomic("results/matched/raw.csv",raw.view_of())?
+        std.sys.Fs.write_atomic("results/matched/summary.csv",table.view_of())?
+    }
+}

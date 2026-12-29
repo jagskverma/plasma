@@ -1,0 +1,109 @@
+namespace gpu
+
+@repr(transparent) @derive(Copy)
+pub struct Obj { priv raw:u64 }
+@repr(C) @derive(Copy)
+pub struct Size { w:u64,h:u64,d:u64 }
+
+// Only platform selectors and C API symbols cross this boundary.
+pub extern service Driver {
+    fn device() -> Option<Obj> = "MTLCreateSystemDefaultDevice";
+    fn pool() -> u64 = "objc_autoreleasePoolPush";
+    fn drain(p:u64) = "objc_autoreleasePoolPop";
+    @objc_class("NSString") fn string_class() -> Obj;
+    @objc("stringWithUTF8String:") fn string(cls:Obj,@ptr bytes:[u8]) -> Obj;
+    @objc_class("MTLCompileOptions") fn options() -> Obj;
+    @objc("new") fn new_opts(cls:Obj) -> Obj;
+    @objc("setMathMode:") fn safe(o:Obj,value:u64);
+    @objc("newLibraryWithSource:options:error:") fn library(device:Obj,source:Obj,opts:Obj,error:u64) -> Option<Obj>;
+    @objc("newFunctionWithName:") fn function(lib:Obj,name:Obj) -> Option<Obj>;
+    @objc("newComputePipelineStateWithFunction:error:") fn pipeline(device:Obj,f:Obj,error:u64) -> Option<Obj>;
+    @objc("newCommandQueue") fn queue(device:Obj) -> Option<Obj>;
+    @objc("newBufferWithLength:options:") fn buffer(device:Obj,size:u64,mode:u64) -> Option<Obj>;
+    @objc("contents") fn data(buf:Obj) -> u64;
+    @objc("commandBuffer") fn command(q:Obj) -> Option<Obj>;
+    @objc("computeCommandEncoder") fn encoder(cmd:Obj) -> Option<Obj>;
+    @objc("setComputePipelineState:") fn use_pipeline(enc:Obj,pipeline:Obj);
+    @objc("setBuffer:offset:atIndex:") fn bind(enc:Obj,buf:Obj,offset:u64,index:u64);
+    @objc("setBytes:length:atIndex:") fn weights(enc:Obj,@ptr v:[f32],len:u64,index:u64);
+    @objc("setBytes:length:atIndex:") fn params(enc:Obj,@ptr v:[u32],len:u64,index:u64);
+    @objc("dispatchThreads:threadsPerThreadgroup:") fn dispatch(enc:Obj,move total:Size,move group:Size);
+    @objc("endEncoding") fn end(enc:Obj);
+    @objc("commit") fn commit(cmd:Obj);
+    @objc("waitUntilCompleted") fn wait(cmd:Obj);
+    @objc("status") fn status(cmd:Obj) -> u64;
+    @objc("release") fn release(obj:Obj);
+    fn upload(dest:u64,@ptr src:[f32],len:u64) -> u64 = "memcpy";
+    fn indices(dest:u64,@ptr src:[u32],len:u64) -> u64 = "memcpy";
+    fn download(@ptr mut dest:[f32],src:u64,len:u64) -> u64 = "memcpy";
+}
+
+pub struct Engine {
+    device:Obj
+    pipe:Obj
+    queue:Obj
+    buffers:Vec<Obj>
+    capacity:u64
+}
+
+pub fn open(capacity:u64) -> Option<Engine> needs { Driver,std.sys.Fs,std.sys.Process } {
+    let .Some(device)=Driver.device() else { return .None }
+    let path=std.sys.Process.self_path() ?? ""
+    let dir=std.path.parent(path) ?? "."
+    let file=if dir.ends_with("/Contents/MacOS") { "$dir/../Resources/force.metal" } else { "force.metal" }
+    let src=std.sys.Fs.read_text(file) ?? ""
+    let pool=Driver.pool()
+    defer Driver.drain(pool)
+    let opts=Driver.new_opts(Driver.options())
+    defer Driver.release(opts)
+    Driver.safe(opts,0)
+    let cls=Driver.string_class()
+    let .Some(lib)=Driver.library(device,Driver.string(cls,"$src\0"),opts,0) else { return .None }
+    defer Driver.release(lib)
+    let .Some(f)=Driver.function(lib,Driver.string(cls,"advance\0")) else { return .None }
+    defer Driver.release(f)
+    let .Some(pipe)=Driver.pipeline(device,f,0) else { return .None }
+    let .Some(queue)=Driver.queue(device) else { return .None }
+    let buffers:Vec<Obj>=[]
+    let sizes:[u64;4]=[16*capacity,16*capacity,4*(capacity+3751),4*capacity]
+    for size in sizes {
+        let .Some(b)=Driver.buffer(device,size,0) else { return .None }
+        buffers.push(b)
+    }
+    .Some(Engine { device,pipe,queue,buffers:move buffers,capacity })
+}
+
+pub fn close(e:Engine) needs { Driver } {
+    for b in e.buffers { Driver.release(b) }
+    Driver.release(e.pipe)
+    Driver.release(e.queue)
+    Driver.release(e.device)
+}
+
+pub fn step(e:Engine,a:[f32],mut b:[f32],rules:[f32],k:u64,r:f32,nx:u64,ny:u64,
+            off:[u32],ids:[u32],grid:bool) -> bool needs { Driver } {
+    let n=a.len()/4
+    assert n>0 && n<=e.capacity && b.len()==4*n && rules.len()==k*k
+    assert nx*ny+1<=e.capacity+3751 && off.len()>=nx*ny+1 && ids.len()>=n
+    let pool=Driver.pool()
+    defer Driver.drain(pool)
+    let .Some(cmd)=Driver.command(e.queue) else { return false }
+    let .Some(enc)=Driver.encoder(cmd) else { return false }
+    Driver.use_pipeline(enc,e.pipe)
+    let _=Driver.upload(Driver.data(e.buffers[0]),a,16*n)
+    if grid {
+        let _=Driver.indices(Driver.data(e.buffers[2]),off,4*(nx*ny+1))
+        let _=Driver.indices(Driver.data(e.buffers[3]),ids,4*n)
+    }
+    for i in 0u64..4 { Driver.bind(enc,e.buffers[i],0,i) }
+    let p:[u32;6]=[n.to_u32(),k.to_u32(),nx.to_u32(),ny.to_u32(),if grid { 1u32 } else { 0u32 },r.to_bits()]
+    Driver.weights(enc,rules,4*k*k,4)
+    Driver.params(enc,p,24,5)
+    Driver.dispatch(enc,Size { w:n,h:1,d:1 },Size { w:128,h:1,d:1 })
+    Driver.end(enc)
+    Driver.commit(cmd)
+    Driver.wait(cmd)
+    if Driver.status(cmd)!=4 { return false }
+    let _=Driver.download(mut b,Driver.data(e.buffers[1]),16*n)
+    true
+}

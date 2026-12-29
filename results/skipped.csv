@@ -1,0 +1,25 @@
+scene,n,method,reason
+area,25000,pairs,visit limit
+area,50000,pairs,visit limit
+area,100000,all,budget
+area,250000,all,budget
+area,500000,all,budget
+area,1000000,all,budget
+area,2000000,all,budget
+area,5000000,all,budget
+density,25000,pairs,visit limit
+density,50000,pairs,visit limit
+density,100000,pairs,visit limit
+density,250000,pairs,visit limit
+density,500000,pairs,visit limit
+density,1000000,all,budget
+density,2000000,all,budget
+density,5000000,all,budget
+cluster,25000,all,budget
+cluster,50000,all,budget
+cluster,100000,all,budget
+cluster,250000,all,budget
+cluster,500000,all,budget
+cluster,1000000,all,budget
+cluster,2000000,all,budget
+cluster,5000000,all,budget

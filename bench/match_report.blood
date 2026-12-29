@@ -1,0 +1,94 @@
+namespace study
+
+priv fn decimal(v:f64,places:u64) -> str {
+    let scale=if places==2 { 100u64 } else { 1000u64 }
+    let n=(v*scale.to_f64()+0.5).to_u64()
+    let hundredths="${n/scale}.${(n%scale)*10/scale}${(n%scale)*100/scale%10}"
+    if places==2 { hundredths } else { "$hundredths${n%10}" }
+}
+
+priv fn num(s:str) -> f64 {
+    let value=std.num.parse_f64(s) ?? -1.0f64
+    assert value>=0.0 && value.is_finite()
+    value
+}
+
+priv fn key(spec:Trial) -> str { "${spec.scene},${spec.n},${label(spec.mode)}" }
+
+priv fn audit_blocks(specs:[Trial]) needs { std.sys.Fs } {
+    let raw=std.text.split(std.sys.Fs.read_text("results/matched/raw.csv") ?? "","\n")
+    assert raw.len()==specs.len()*96+2
+    let seen=Vec.filled(specs.len(),false)
+    for group in 0..specs.len() {
+        let orders_seen=Vec.filled(256,false)
+        let start=1+group*96
+        let first=std.text.split(raw[start],",")
+        let id="${first[0]},${first[1]},${first[2]}"
+        let found=specs.len()
+        for i in 0..specs.len() { if key(specs[i])==id { found=i } }
+        assert found<specs.len() && !seen[found]
+        seen[found]=true
+        for b in 0u64..24 {
+            let order=0u64
+            let mask=0u64
+            for slot in 0u64..4 {
+                let f=std.text.split(raw[start+b*4+slot],",")
+                assert f.len()==14 && "${f[0]},${f[1]},${f[2]}"==id
+                assert f[4]=="$b" && f[5]=="$slot" && f[7]=="${specs[found].steps}"
+                assert f[3]==(if specs[found].mode>=5 { "8" } else { "1" })
+                assert num(f[8])>0.0 && num(f[12])<0.005 && num(f[13])<0.002
+                for l in 0u64..4 {
+                    if f[6]==lang(l) { mask=mask|(1u64<<l); order=order*4+l }
+                }
+            }
+            assert mask==15 && !orders_seen[order]
+            orders_seen[order]=true
+        }
+    }
+}
+
+priv fn matched_report() needs { std.sys.Host } fails { std.sys.IoError } {
+    let specs=cases()
+    audit_blocks(specs)
+    let lines=std.text.split(std.sys.Fs.read_text("results/matched/summary.csv") ?? "","\n")
+    assert lines.len()==specs.len()*16+2
+    let checks=std.text.split(std.sys.Fs.read_text("results/matched/checks.csv") ?? "","\n")
+    assert checks.len()==674
+    let report=std.text.Builder.new()
+    report.push_str("# Matched CPU benchmark\n\nApple M5. Median milliseconds per simulation step. Each row compares the same implementation stage and worker limit. Ratios use the median of paired baseline time divided by Blood time across all 24 orderings. Above 1 favors Blood. Brackets give the nominal 97.7% median interval. An interval containing 1 gives no clear winner.\n\n")
+    report.push_str("The evolving row uses 24 successive 16-step blocks. Other rows use repeated snapshots. C and C++ compile the same source. Threads share a scheduler and fixed 64-particle chunks. All times include applicable grid and packing work.\n\n")
+    let table:Vec<Vec<str>>=[]
+    for i in 1u64..lines.len()-1 { table.push(std.text.split(lines[i],",")) }
+    let last=""
+    for spec in specs {
+        let title="${spec.scene} · ${spec.n} particles"
+        if last!=title {
+            last=title.clone()
+            report.push_str("\n## $title\n\n| Stage | Workers | Blood | C | C++ | Rust | C++ / Blood | Rust / Blood |\n|---|---:|---:|---:|---:|---:|---:|---:|\n")
+        }
+        let times=Vec.filled(4,"")
+        let ratios=Vec.filled(4,"")
+        for f in table {
+            if f[0]!=spec.scene || f[1]!="${spec.n}" || f[2]!=label(spec.mode) { continue }
+            for i in 0u64..4 {
+                if f[4]==lang(i) && f[10]=="blood" { times[i]=decimal(num(f[5])/1000000.0,3) }
+                if f[4]=="blood" && f[10]==lang(i) {
+                    ratios[i]="${decimal(num(f[11]),2)} [${decimal(num(f[12]),2)}, ${decimal(num(f[13]),2)}]"
+                }
+            }
+        }
+        for t in times { assert t!="" }
+        let threads=if spec.mode>=5 { 8u64 } else { 1u64 }
+        report.push_str("| ${label(spec.mode)} | $threads | ${times[0]} | ${times[1]} | ${times[2]} | ${times[3]} | ${ratios[2]} | ${ratios[3]} |\n")
+    }
+    report.push_str("\nSee [raw blocks](raw.csv), [all pairwise comparisons and hardware counters](summary.csv), [validation](checks.csv) and [method](../../BENCHMARK.md). The seventh and eighteenth order statistics are descriptive for this run. Hardware counters are process-wide and include sampling overhead. No multiple-testing correction.\n")
+    std.sys.Fs.write_atomic("results/matched/REPORT.md",report.view_of())?
+}
+
+test "paired speedup uses the baseline as numerator and preserves losses" {
+    let a=Vec.filled(24,100u64)
+    let b=Vec.filled(24,200u64)
+    let (mid,low,high)=interval(a,b)
+    assert mid==0.5 && low==0.5 && high==0.5
+    assert decimal(1.2346,3)=="1.235"
+}

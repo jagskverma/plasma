@@ -1,0 +1,39 @@
+# Implementation decisions and audit
+
+## Product
+
+The application uses Blood for simulation, control state, numerical kernels on CPU, rendering, events, filesystem access, JSON, profiling and direct native API bindings. Software drawing uses a reusable bitmap at logical window resolution. The early Retina-sized NSImage draw path spent much of each frame in drawing. The profile in results/pilot retains those earlier samples. The new path trades some Retina text sharpness for lower submission cost.
+
+- **force.metal** is the one production source exception. Blood 0.0.25 targets native CPU code and WebAssembly. Its gpu package provides host primitives and a simulator rather than a Metal compute code generator. A CPU-only design would remove the requested acceleration. The separate Metal Shading Language file follows Blood's own UI shader convention. It computes periodic forces and integration with one output per thread. The app copies it to Contents/Resources, compiles it through Metal at startup and falls back to Blood parallel SIMD if device initialization or dispatch fails. No build-time shader compiler or network is needed. The shader must stay synchronized with plasma.blood.
+- **mac.blood, gpu.blood, package.blood** call Apple's AppKit, CoreGraphics, Foundation, Objective-C runtime and Metal APIs directly. Blood's bundled UI package uses a platform shell and shaders of its own. Direct calls avoid a separate native bridge and let the app control its pixel buffers. This choice ties the build to modern macOS. No Objective-C or C helper is shipped. macOS supplies the system libraries.
+- The previous server, browser UI, Objective-C bridge, Python wrapper, shell launcher and Makefile were retired. The native app replaces the server on 7815. The explorer on port 7814 is independent. Presets keep the same versioned JSON format. The native app uses a single file instead of a browser file picker.
+
+## Comparison exceptions
+
+Only the study target needs these sources. A translation to Blood would eliminate the requested comparisons. The smallest practical entry point for each runtime accepts the fixture or typed slices, implements one step and returns the output. There is no non-Blood fixture generation, run scheduling, timing, validation, aggregation or chart code.
+
+| Files under bench/kernels | Limitation, decision and implications |
+|---|---|
+| reference.c, reference.cpp | C and C++ comparison requires their compilers. Share the scalar source and compile it once as C and once as C++20 with separate exported names. This removes algorithm drift. It does not represent an independently tuned C++ solver. Requires Clang and Clang++ for the native study. |
+| reference.rs | Compare Rust's optimized scalar kernel. Only ABI slice construction is unsafe. Indexing uses checked slices. Requires rustc, no crates or Cargo. |
+| metal.cpp | A matched C++ Metal comparison requires a C++ caller. It uses Apple's runtime from C++ and the same force.metal text, math mode, threadgroup width, copies, completion wait and grid algorithm. Avoids a separate metal-cpp dependency. Built only when the study sees a Metal device. |
+| pairs.py | Standard-library Python uses struct rounding after arithmetic to implement binary32. Native Python floats are double precision. This incurs overhead. No third-party modules. |
+| numpy_pairs.py | NumPy's vectorized pair matrices test array operations that the scalar Python version lacks. Uses float32 and ordered accumulation. Requires NumPy and O(n²) temporaries, so the process comparison is limited to 1k. |
+| pairs.js | Node runs the JavaScript comparison using Float32Array and Math.fround. WebAssembly would test a different execution model. Requires Node for the process comparison. |
+| mps.py | PyTorch provides its MPS tensor operators through the Python API. The isolated step uses those operators and synchronizes by reading its result back. Requires an MPS-enabled PyTorch environment and an accessible GPU. Enabled by MPS_PYTHON. |
+| pairs.wgsl, webgpu.js | WebGPU consumes WGSL. Deno's JavaScript API supplies a minimal compute entry point and a mapped readback. Using the Metal shader directly would bypass WebGPU. Requires Deno with WebGPU and read access restricted to the fixture and shader. No web server or downloads. |
+
+## Toolchain and execution paths
+
+- ship.blood invokes Blood for app, study and test targets. It writes the macOS bundle and uses the system ditto and zip utilities for archives. These package files only. The generated Info.plist is app metadata. The compiled bundle contains Plasma, Info.plist and force.metal.
+- bench/native.blood invokes the comparison compilers and uses dlopen and dlsym for libraries in build. This is the sole reason the manifest entry is study.main. The desktop build selects desktop.main explicitly. The two paths use one Blood package. The app has no runtime dependency on any benchmark artifact.
+- bench/cold.blood controls child processes and validates the full state. bench/report.blood produces CSV and SVG in Blood. File formats are data, with no embedded scripts. The native study reads Darwin getrusage and proc_pid_rusage v6. The release tests are in desktop.blood and world.blood.
+- The source archive excludes build outputs, caches, interpreters and compiler installations. The local Rust toolchain was installed under build/rust from the official distribution with its manifest hashes checked. Rebuild elsewhere with rustc on PATH or RUSTC set. No global Rust installation was made.
+- The dependency audit of the packaged executable found only AppKit, Foundation, CoreGraphics, Metal, CoreFoundation, libSystem and libobjc. The product has no server, package manager or background benchmark worker.
+
+## Matched CPU study
+
+The Blood harness in bench/matched.blood, bench/paired.blood and bench/match_report.blood controls compilation, fixtures, worker dispatch, checks, sampling and reporting. It calls the product kernels through Blood C ABI exports with the same call boundaries as the comparison libraries. The desktop build needs none of those libraries.
+
+- bench/kernels/matched.c includes reference.c and builds separately as C17 and C++20. bench/kernels/matched.rs includes reference.rs and builds as a Rust dynamic library. Blood wrappers around one Blood solver would only compare call overhead. These separate ports execute the actual numerical work in each target language. Shared C and C++ source limits implementation drift and does not test independent C++ tuning.
+- Explicit Arm NEON intrinsics match Blood's four-lane operations and scalar tails. Automatic vectorization alone would leave lane width and reduction order uncontrolled. This limits the matched study to Apple Silicon with Clang, Clang++ and rustc. Release builds use optimization level 3 and disable Clang FP contraction. Separate native thread pools would vary scheduling and startup costs. A shared Blood pool isolates kernel differences and cannot compare language threading runtimes.

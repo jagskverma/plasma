@@ -1,0 +1,33 @@
+Package {
+    name: "plasma"
+    entry: "study.main"
+    caps: [.Clock, .Fs, .Net, .Scheduler, .Process, .Env, .Tty, .Random, .Stdio]
+    ffi: Ffi {
+        symbols: [
+            "@indirect","dlopen","dlsym","getrusage","getpid","proc_pid_rusage",
+            "fair_*",
+            "CGBitmapContextCreate","CGBitmapContextCreateImage","CGColorSpaceCreateDeviceRGB",
+            "CGColorSpaceRelease","CGContext","CGContextDrawImage","CGContextFillRect",
+            "CGContextRelease","CGContextSetRGBFillColor","CGImageRelease","MTLCompileOptions",
+            "MTLCreateSystemDefaultDevice","NSApplication","NSBitmapImageRep","NSColor",
+            "NSDate","NSFont","NSGraphicsContext","NSImage","NSImageView","NSMutableDictionary",
+            "NSString","NSWindow","activateIgnoringOtherApps:","alloc","center",
+            "colorWithRed:green:blue:alpha:","commandBuffer","commit","computeCommandEncoder",
+            "contents","currentContext","dictionary","dispatchThreads:threadsPerThreadgroup:",
+            "displayIfNeeded","distantPast","drawAtPoint:withAttributes:","endEncoding",
+            "finishLaunching","graphicsContextWithCGContext:flipped:","initWithCGImage:",
+            "initWithCGImage:size:","initWithContentRect:styleMask:backing:defer:","initWithFrame:",
+            "isVisible","keyCode","locationInWindow","makeKeyAndOrderFront:","memcpy","new",
+            "newBufferWithLength:options:","newCommandQueue","newComputePipelineStateWithFunction:error:",
+            "newFunctionWithName:","newLibraryWithSource:options:error:",
+            "nextEventMatchingMask:untilDate:inMode:dequeue:","objc_autoreleasePoolPop",
+            "objc_autoreleasePoolPush","release","representationUsingType:properties:",
+            "restoreGraphicsState","saveGraphicsState","sendEvent:","setActivationPolicy:",
+            "setBuffer:offset:atIndex:","setBytes:length:atIndex:","setComputePipelineState:",
+            "setContentView:","setCurrentContext:","setImage:","setMathMode:","setObject:forKey:",
+            "setReleasedWhenClosed:","setTitle:","sharedApplication","status","stringWithUTF8String:",
+            "systemFontOfSize:weight:","type","waitUntilCompleted","writeToFile:atomically:"
+        ]
+        macos: Link { frameworks: ["AppKit","Foundation","CoreGraphics","Metal"] }
+    }
+}

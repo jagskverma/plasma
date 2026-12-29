@@ -1,0 +1,89 @@
+namespace study
+
+@derive(std.Json)
+priv struct Input { a: Vec<f32>, r:f32, w:Vec<f32> }
+
+priv fn write_input(d:Data) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let data=Input { a:d.a.clone(), r:d.r,w:plasma.preset(3).rules }
+    std.sys.Fs.write_atomic("build/input.json",std.json.encode<Input>(data))?
+}
+
+// Minimal Blood process for matching the startup and JSON scope.
+pub fn cold() needs { std.sys.Host } fails { std.sys.IoError } {
+    let raw=std.sys.Fs.read_text("build/input.json") ?? ""
+    let input=std.json.decode<Input>(raw) ?? Input { a:[],w:[],r:0.0 }
+    assert input.a.len()>0 && input.w.len()==9
+    let out=Vec.filled(input.a.len(),0.0f32)
+    let empty:Vec<u32>=[]
+    plasma.step(input.a,mut out,input.w,3,input.r,4,4,empty,empty,false)
+    std.sys.Stdio.write_out(std.json.encode<Vec<f32>>(out))?
+}
+
+priv fn process_step(i:u64) -> (u64,Vec<f32>) needs { std.sys.Host } fails { std.sys.IoError } {
+    let programs:[str;6]=["./build/study","node",std.sys.Env.var("PYTHON") ?? "python3",std.sys.Env.var("NUMPY_PYTHON") ?? "python3",std.sys.Env.var("MPS_PYTHON") ?? "python3","deno"]
+    let sources:[str;6]=["","pairs.js","pairs.py","numpy_pairs.py","mps.py","webgpu.js"]
+    let cmd=std.sys.command(programs[i])
+    if i==0 { cmd.args=["cold"] } else { cmd.args=["bench/kernels/${sources[i]}","build/input.json"] }
+    if i==5 { cmd.args=["run","--unstable-webgpu","--allow-read=build/input.json,bench/kernels/pairs.wgsl","bench/kernels/webgpu.js","build/input.json"] }
+    cmd.timeout_ns=20000000000
+    let start=std.sys.Clock.now()
+    let res=std.sys.Process.run_status(cmd)?
+    let time=std.sys.Clock.now()-start
+    if !(res.status is .Code { code:0 }) {
+        std.sys.Stdio.eprintln(res.stderr)
+        assert false
+    }
+    (time,std.json.decode<Vec<f32>>(res.stdout) ?? [])
+}
+
+pub fn interpreted() needs { std.sys.Host } fails { std.sys.IoError } {
+    let web=(std.sys.Env.arg(0) ?? "")=="webgpu"
+    let names:Vec<str> = if web { ["blood","webgpu"] } else { ["blood","javascript","python","numpy","mps"] }
+    let file=if web { "webgpu" } else { "cold" }
+    let count=if web { 2u64 } else if std.sys.Env.var("MPS_PYTHON") is .Some(_) { 5u64 } else { 4u64 }
+    let logs=std.text.Builder.new()
+    let raw=std.text.Builder.new()
+    let rows:Vec<Record>=[]
+    raw.push_str("scene,n,kernel,trial,ns\n")
+    logs.push_str("scene,kernel,tick_index,pos_error,velocity_error\n")
+    let scenes:[str;3]=["area","density","cluster"]
+    for scene in scenes {
+        for i in 0u64..count {
+            let oracle=fixture(257,scene)
+            let probe=fixture(257,scene)
+            let weights=plasma.preset(3)
+            for tick in 0u64..8 {
+                write_input(probe)?
+                let (_,out)=process_step(if web && i==1 { 5u64 } else { i })?
+                plasma.step(oracle.a,mut oracle.b,weights.rules,3,oracle.r,oracle.nx,oracle.ny,oracle.off,oracle.ids,false)
+                let (pos,vel)=verify_values(oracle.b,out)
+                logs.push_str("$scene,${names[i]},$tick,$pos,$vel\n")
+                probe.a=move out
+                std.mem.swap(mut oracle.a,mut oracle.b)
+            }
+        }
+    }
+    std.sys.Fs.write_atomic("results/$file-checks.csv",logs.view_of())?
+    for scene in scenes {
+        let d=fixture(1000,scene)
+        write_input(d)?
+        let samples:Vec<Vec<u64>> = Vec.filled(count,[])
+        std.sys.Stdio.eprintln("cold $scene")
+        for rep in 0u64..13 {
+            for j in 0u64..count {
+                let i=(rep+j)%count
+                let (elapsed,out)=process_step(if web && i==1 { 5u64 } else { i })?
+                assert out.len()==4000
+                if rep>=2 {
+                    samples[i].push(elapsed)
+                    raw.push_str("$scene,1000,${names[i]},${rep-2},$elapsed\n")
+                }
+            }
+        }
+        for i in 0u64..count {
+            rows.push(Record { scene:scene.clone(),n:1000,kernel:names[i].clone(),scope:"process",method:"pairs",ns:samples[i].clone(),bytes:0 })
+        }
+    }
+    std.sys.Fs.write_atomic("results/$file-raw.csv",raw.view_of())?
+    report(rows,std.sys.Env.arg(1) ?? "blood",file)?
+}

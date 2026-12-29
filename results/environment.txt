@@ -1,0 +1,33 @@
+ProductName:		macOS
+ProductVersion:		27.2.1
+BuildVersion:		26B131
+machdep.cpu.brand_string: Apple M5
+hw.memsize: 25769803776
+hw.ncpu: 10
+deno 2.7.12 (stable, release, aarch64-apple-darwin)
+v8 14.7.173.7-rusty
+typescript 5.9.2
+blood 0.0.25 (store vintage #e480e909)
+Apple clang version 21.0.0 (clang-2100.1.1.101)
+Target: arm64-apple-darwin27.2.0
+Thread model: posix
+InstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin
+Apple clang version 21.0.0 (clang-2100.1.1.101)
+Target: arm64-apple-darwin27.2.0
+Thread model: posix
+InstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin
+rustc 1.101.0 (4fe83d837 2026-12-22)
+v26.11.1
+Python 3.15.0
+NUMPY_PYTHON  Python 3.11.15
+numpy-2.4.6.dist-info
+torch-2.12.0.dist-info
+MPS_PYTHON  Python 3.11.15
+numpy-2.4.6.dist-info
+torch-2.12.0.dist-info
+build/Plasma  687667 bytes
+build/study  871554 bytes
+build/c.dylib  33400 bytes
+build/cpp.dylib  33400 bytes
+build/rust.dylib  440568 bytes
+build/metalcpp.dylib  34064 bytes

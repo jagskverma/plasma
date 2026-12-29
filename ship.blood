@@ -1,0 +1,71 @@
+namespace ship
+
+// Build entry point. The GUI executable has no dependency on this launcher,
+// benchmark files, comparison compilers or interpreters.
+priv fn invoke(program:str,args:Vec<str>) needs { std.sys.Host } fails { std.sys.IoError } {
+    let cmd=std.sys.command(program)
+    cmd.args=args.clone()
+    let outcome=std.sys.Process.run_status(cmd)?
+    std.sys.Stdio.eprintln(outcome.stderr)
+    if outcome.stdout.len()>0 { std.sys.Stdio.eprintln(outcome.stdout) }
+    assert outcome.status is .Code { code:0 }
+}
+
+priv fn directory(path:str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let exists:Option<std.sys.Stat> = try { std.sys.Fs.stat(path)? }
+    if exists is .None { std.sys.Fs.create_dir(path)? }
+}
+
+pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
+    let action=std.sys.Env.arg(0) ?? "app"
+    let blood=std.sys.Env.var("BLOOD") ?? "blood"
+    directory("build")?
+    directory("results")?
+    if action=="archive" {
+        invoke("/usr/bin/ditto",["-c","-k","--keepParent","build/Plasma.app","build/Plasma-macOS.zip"])?
+        invoke("/usr/bin/zip",["-q","-r","-FS","build/Plasma-source.zip",".gitignore","README.md","BENCHMARK.md","DECISIONS.md","crowd.json","package.blood","ship.blood","desktop.blood","display.blood","mac.blood","world.blood","plasma.blood","fast.blood","packed.blood","gpu.blood","force.metal","bench","results","-x","*/.DS_Store"])?
+        return
+    }
+    if action=="matched" {
+        invoke(blood,["--db","build/db","build","study.main","--release","--opt","3","-o","build/fair"])?
+        invoke("./build/fair",["matched"])?
+        return
+    }
+    if action=="test" {
+        invoke(blood,["--db","build/db","test","--release"])?
+        return
+    }
+    if action=="study" || action=="all" {
+        invoke(blood,["--db","build/db","build","study.main","--release","-o","build/study"])?
+        if action=="all" {
+            invoke("./build/study",["bench"])?
+            invoke("./build/study",["interpret"])?
+            if std.sys.Env.var("WEBGPU") is .Some(_) { invoke("./build/study",["webgpu"])? }
+            invoke("./build/study",["report",std.sys.Env.arg(1) ?? "blood"])?
+            invoke("./build/study",["environment"])?
+        }
+        return
+    }
+    assert action=="app" || action=="profile"
+    invoke(blood,["--db","build/db","build","desktop.main","--release","-o","build/Plasma"])?
+    let root="build/Plasma.app/Contents"
+    directory("build/Plasma.app")?
+    directory(root)?
+    directory("$root/MacOS")?
+    directory("$root/Resources")?
+    let _=std.sys.Fs.copy_file("build/Plasma","$root/MacOS/Plasma")?
+    let _=std.sys.Fs.copy_file("force.metal","$root/Resources/force.metal")?
+    let info="""
+        <?xml version="1.0" encoding="UTF-8"?>
+        <plist version="1.0"><dict>
+        <key>CFBundleName</key><string>Plasma</string>
+        <key>CFBundleIdentifier</key><string>local.blood.plasma</string>
+        <key>CFBundleExecutable</key><string>Plasma</string>
+        <key>CFBundlePackageType</key><string>APPL</string>
+        <key>CFBundleVersion</key><string>1</string>
+        <key>NSHighResolutionCapable</key><true/>
+        </dict></plist>
+        """
+    std.sys.Fs.write_atomic("$root/Info.plist",info)?
+    if action=="profile" { invoke("./build/Plasma",["profile"])? }
+}

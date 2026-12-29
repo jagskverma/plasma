@@ -1,0 +1,200 @@
+namespace plasma
+
+@derive(std.Json)
+pub struct Preset {
+    version: u64 = 1
+    hz: u64 = 60
+    n: u64
+    radius: u64
+    seed: u64
+    crowded: bool
+    k: u64
+    rules: Vec<f32>
+}
+
+pub fn preset(index: u64) -> Preset {
+    if index == 1 {
+        return Preset { n:4096,radius:64,seed:401,crowded:false,k:2,rules:[0.38,1.0,-0.81,-0.13] }
+    }
+    if index == 2 {
+        let rules = Vec.filled(25,-0.27f32)
+        for i in 0u64..5 { rules[6*i]=0.83 }
+        return Preset { n:8192,radius:36,seed:901,crowded:false,k:5,rules:move rules }
+    }
+    if index == 3 {
+        return Preset { n:8192,radius:48,seed:7043,crowded:true,k:3,
+            rules:[0.55,0.9,-0.6,-0.8,0.48,0.8,0.85,-0.7,0.46] }
+    }
+    Preset { n:6144,radius:51,seed:7219,crowded:false,k:4,
+        rules:[0.52,0.76,-0.52,-0.31,-0.55,0.48,0.64,-0.36,-0.32,-0.54,0.51,0.76,0.68,-0.24,-0.58,0.46] }
+}
+
+pub fn valid(p: Preset) -> bool {
+    if p.version!=1 || p.hz!=60 || p.n<64 || p.n>32768 || p.k<2 || p.k>6 ||
+       p.radius<16 || p.radius>160 || p.seed<1 || p.seed>2147483646 || p.rules.len()!=p.k*p.k { return false }
+    for v in p.rules { if !v.is_finite() || v.abs()>1.0 { return false } }
+    true
+}
+
+pub fn species(mut p: Preset, k: u64) {
+    assert k>=2 && k<=6
+    let next = Vec.filled(k*k,-0.2f32)
+    for i in 0..k {
+        for j in 0..k {
+            if i<p.k && j<p.k { next[i*k+j]=p.rules[i*p.k+j] }
+            else if i==j { next[i*k+j]=0.45 }
+        }
+    }
+    p.rules=move next
+    p.k=k
+}
+
+pub struct World {
+    p: Preset
+    a: Vec<f32>
+    b: Vec<f32>
+    off: Vec<u32>
+    ids: Vec<u32>
+    scratch: Vec<f32>
+    tick: u64 = 0
+    grid_ns: u64 = 0
+    force_ns: u64 = 0
+    spatial: bool = true
+    mode: u64 = 5
+}
+
+pub fn create(move p: Preset) -> World {
+    assert valid(p)
+    let n=p.n
+    let a=Vec.filled(4*n,0.0f32)
+    seed_state(mut a,p.seed,p.crowded)
+    World { p:move p,a:move a,b:Vec.filled(4*n,0.0f32),ids:Vec.filled(n,0u32),scratch:Vec.filled(8*(n+4),0.0f32),off:Vec.filled(3751,0u32) }
+}
+
+pub fn replay(mut w: World) {
+    assert valid(w.p)
+    if w.ids.len()!=w.p.n {
+        w.a=Vec.filled(4*w.p.n,0.0f32)
+        w.b=Vec.filled(4*w.p.n,0.0f32)
+        w.ids=Vec.filled(w.p.n,0u32)
+        w.scratch=Vec.filled(8*(w.p.n+4),0.0f32)
+    }
+    seed_state(mut w.a,w.p.seed,w.p.crowded)
+    w.tick=0
+    w.grid_ns=0
+    w.force_ns=0
+}
+
+pub fn advance(mut w: World,engine:Option<gpu.Engine>) needs { std.tasks.Tasks,std.sys.Clock,gpu.Driver } {
+    let r=w.p.radius.to_f32()
+    let nx=1200/w.p.radius
+    let ny=800/w.p.radius
+    let k=w.p.k
+    let spatial=w.spatial
+    let start=std.sys.Clock.now()
+    if spatial { grid(w.a,nx,ny,mut w.off,mut w.ids) }
+    let mid=std.sys.Clock.now()
+    let done=false
+    if w.mode==3 {
+        if engine is .Some(e) { done=gpu.step(e,w.a,mut w.b,w.p.rules,k,r,nx,ny,w.off,w.ids,spatial) }
+        if !done { w.mode=5 }
+    }
+    if w.mode==4 || w.mode==5 {
+        pack(w.a,w.ids,w.p.rules,k,spatial,mut w.scratch)
+        if w.mode==5 { wide(w.a,mut w.b,w.scratch,k,r,nx,ny,w.off,spatial) }
+        else { packed(w.a,mut w.b,0,w.scratch,k,r,nx,ny,w.off,spatial,true) }
+    } else if w.mode==2 {
+        parallel(w.a,mut w.b,w.p.rules,k,r,nx,ny,w.off,w.ids,spatial)
+    } else if w.mode==1 {
+        serial(w.a,mut w.b,w.p.rules,k,r,nx,ny,w.off,w.ids,spatial)
+    } else if !done {
+        step(w.a,mut w.b,w.p.rules,k,r,nx,ny,w.off,w.ids,spatial)
+    }
+    w.grid_ns=mid-start
+    w.force_ns=std.sys.Clock.now()-mid
+    std.mem.swap(mut w.a,mut w.b)
+    w.tick+=1
+}
+
+test "JSON, replay, edited rules and species" {
+    provide { std.Unsafe } { provide { gpu.Driver, std.tasks.PoolTasks, std.sys.Clock.Live } {
+        let world=create(preset(0))
+        let saved=std.json.encode<Preset>(world.p)
+        let copy=std.json.decode<Preset>(saved)?
+        assert valid(copy)
+        advance(mut world,.None)
+        let first=world.a.clone()
+        replay(mut world)
+        advance(mut world,.None)
+        assert first==world.a && world.tick==1
+        world.p.rules[1]= -1.0
+        replay(mut world)
+        advance(mut world,.None)
+        assert first!=world.a
+        species(mut world.p,6)
+        assert world.p.rules[1]== -1.0 && valid(world.p)
+        world.p.k=0
+        assert !valid(world.p)
+    }
+}
+}
+
+test "grid candidates match every accepted pair across seams" {
+    let n=259u64
+    let a=Vec.filled(4*n,0.0f32)
+    seed_state(mut a,99,false)
+    a[0]=0.0
+    a[1]=0.0
+    a[4]=1199.5
+    a[5]=799.5
+    a[8]=0.0
+    a[9]=0.0
+    let radii:[u64;4]=[16,57,121,160]
+    for r in radii {
+        let nx=1200/r
+        let ny=800/r
+        let off=Vec.filled(nx*ny+1,0u32)
+        let ids=Vec.filled(n,0u32)
+        grid(a,nx,ny,mut off,mut ids)
+        assert off[0]==0 && off[nx*ny].to_u64()==n
+        for i in 0..n {
+            let seen=Vec.filled(n,false)
+            let cx=cell(a[4*i],1200.0,nx)
+            let cy=cell(a[4*i+1],800.0,ny)
+            for h in 0u64..9 {
+                let c=(cx+nx+h%3-1)%nx+nx*((cy+ny+h/3-1)%ny)
+                for q in off[c].to_u64()..off[c+1].to_u64() {
+                    let j=ids[q].to_u64()
+                    assert !seen[j]
+                    seen[j]=true
+                }
+            }
+            for j in 0..n {
+                let x=delta(a[4*j]-a[4*i],1200.0)
+                let y=delta(a[4*j+1]-a[4*i+1],800.0)
+                if x*x+y*y<(r*r).to_f32() { assert seen[j] }
+            }
+        }
+    }
+}
+
+test "packed SIMD preserves particle order and tails for each species count" {
+    provide { std.tasks.PoolTasks } {
+        for k in 2u64..7 {
+            let w=create(preset(0))
+            w.p.n=513
+            species(mut w.p,k)
+            replay(mut w)
+            w.a[0]=0.0
+            w.a[1]=0.0
+            w.a[4]=1199.0
+            w.a[5]=799.0
+            let answer=w.b.clone()
+            grid(w.a,23,15,mut w.off,mut w.ids)
+            step(w.a,mut answer,w.p.rules,k,51.0,23,15,w.off,w.ids,true)
+            pack(w.a,w.ids,w.p.rules,k,true,mut w.scratch)
+            wide(w.a,mut w.b,w.scratch,k,51.0,23,15,w.off,true)
+            assert answer==w.b
+        }
+    }
+}

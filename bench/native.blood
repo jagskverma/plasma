@@ -1,0 +1,306 @@
+namespace study
+
+// Only this executable loads the isolated comparison libraries.
+priv extern service Native {
+    fn open(@ptr path: [u8], mode: i32) -> u64 = "dlopen";
+    fn symbol(handle: u64, @ptr name: [u8]) -> u64 = "dlsym";
+    @indirect fn bin(address: u64, a: [f32], nx: u64, ny: u64, mut off: [u32], mut ids: [u32]);
+    @indirect fn force(address: u64, a: [f32], mut b: [f32], rules: [f32],
+                       k: u64, r: f32, nx: u64, ny: u64, off: [u32], ids: [u32], grid: bool);
+    fn usage(who: i32, @ptr mut buf: [i64]) -> i32 = "getrusage";
+    fn pid() -> i32 = "getpid";
+    fn info(pid:i32,flavor:i32,@ptr mut info:[u64]) -> i32 = "proc_pid_rusage";
+    @indirect fn setup(address:u64,@ptr src:[u8],capacity:u64) -> bool;
+}
+
+priv struct Kernel {
+    name: str
+    bin: u64 = 0
+    force: u64 = 0
+    kind: u64 = 0
+    grid: bool = true
+}
+
+priv fn compile(name: str, program: str, args: Vec<str>) -> Kernel needs { std.sys.Host, Native } fails { std.sys.IoError } {
+    let cmd = std.sys.command(program)
+    cmd.args = args.clone()
+    cmd.args.push("-o")
+    let path = "build/$name.dylib"
+    cmd.args.push(path.clone())
+    let result = std.sys.Process.run_status(cmd)?
+    if !(result.status is .Code { code: 0 }) {
+        std.sys.Stdio.eprintln(result.stderr)
+        assert false
+    }
+    let lib = Native.open("$path\0",2)
+    assert lib != 0
+    if name=="metalcpp" {
+        let setup=Native.symbol(lib,"metalcpp_init\0")
+        let src=std.sys.Fs.read_text("force.metal") ?? ""
+        assert setup!=0 && Native.setup(setup,"$src\0",500000)
+    }
+    let bin = Native.symbol(lib,"${name}_grid\0")
+    let force = Native.symbol(lib,"${name}_cpu\0")
+    assert bin != 0 && force != 0
+    Kernel { name: name.clone(), bin, force }
+}
+
+priv fn kernels() -> Vec<Kernel> needs { std.sys.Host, Native } fails { std.sys.IoError } {
+    let rustc = std.sys.Env.var("RUSTC") ?? "rustc"
+    [
+        Kernel { name:"blood" },
+        Kernel { name:"merged", kind:1 },
+        Kernel { name:"parallel", kind:2 },
+        Kernel { name:"packed", kind:4 },
+        Kernel { name:"simd", kind:5 },
+        Kernel { name:"wide", kind:6 },
+        Kernel { name:"fresh", kind:7 },
+        compile("c","clang",["-O3","-ffp-contract=off","-dynamiclib","bench/kernels/reference.c"])?,
+        compile("cpp","clang++",["-std=c++20","-O3","-ffp-contract=off","-dynamiclib","bench/kernels/reference.cpp"])?,
+        compile("rust",rustc,["--crate-type=cdylib","-C","opt-level=3","bench/kernels/reference.rs"])?
+    ]
+}
+
+priv struct Data {
+    a: Vec<f32>
+    b: Vec<f32>
+    off: Vec<u32>
+    ids: Vec<u32>
+    buf: Vec<f32>
+    r: f32
+    nx: u64
+    ny: u64
+}
+
+priv fn fixture(n: u64, scene: str) -> Data {
+    let r = if scene == "density" { 48.0f32*(5000.0f32/n.to_f32()).sqrt() } else { 48.0f32 }
+    let nx = (1200.0f32/r).to_u64()
+    let ny = (800.0f32/r).to_u64()
+    let a = Vec.filled(4*n,0.0f32)
+    plasma.seed_state(mut a,7043,scene=="cluster")
+    Data { a: move a, b:Vec.filled(4*n,0.0f32), off:Vec.filled(nx*ny+1,0u32),
+           ids:Vec.filled(n,0u32),buf:Vec.filled(5*(n+4),0.0f32),r,nx,ny }
+}
+
+priv fn run(s: Kernel, mut d: Data, engine:Option<gpu.Engine>) needs { Native, std.tasks.Tasks,gpu.Driver } {
+    let weights: [f32;9] = [0.55,0.9,-0.6,-0.8,0.48,0.8,0.85,-0.7,0.46]
+    let nx = d.nx
+    let ny = d.ny
+    let r = d.r
+    if s.kind==7 { d.b=Vec.filled(d.a.len(),0.0f32) }
+    if s.force != 0 {
+        if s.grid { Native.bin(s.bin,d.a,nx,ny,mut d.off,mut d.ids) }
+        Native.force(s.force,d.a,mut d.b,weights,3,r,nx,ny,d.off,d.ids,s.grid)
+    } else {
+        if s.grid { plasma.grid(d.a,nx,ny,mut d.off,mut d.ids) }
+        if s.kind>=4 && s.kind<=6 {
+            plasma.pack(d.a,d.ids,weights,3,s.grid,mut d.buf)
+            if s.kind==6 { plasma.wide(d.a,mut d.b,d.buf,3,r,nx,ny,d.off,s.grid) }
+            else { plasma.packed(d.a,mut d.b,0,d.buf,3,r,nx,ny,d.off,s.grid,s.kind==5) }
+        } else if s.kind == 3 {
+            let .Some(e)=engine else { assert false; return }
+            assert gpu.step(e,d.a,mut d.b,weights,3,r,nx,ny,d.off,d.ids,s.grid)
+        } else if s.kind == 2 {
+            plasma.parallel(d.a,mut d.b,weights,3,r,nx,ny,d.off,d.ids,s.grid)
+        } else if s.kind == 1 {
+            plasma.serial(d.a,mut d.b,weights,3,r,nx,ny,d.off,d.ids,s.grid)
+        } else {
+            plasma.step(d.a,mut d.b,weights,3,r,nx,ny,d.off,d.ids,s.grid)
+        }
+    }
+}
+
+priv fn verify_values(a: [f32], b: [f32]) -> (f32,f32) {
+    assert a.len()==b.len()
+    let pos = 0.0f32
+    let vel = 0.0f32
+    for i in 0..a.len() {
+        let err = (a[i]-b[i]).abs()
+        assert b[i].is_finite()
+        if i%4 < 2 {
+            let width = if i%4 == 0 { 1200.0f32 } else { 800.0f32 }
+            assert b[i]>=0.0 && b[i]<width
+            let diff = if err < width-err { err } else { width-err }
+            if diff>pos { pos=diff }
+        } else if err>vel { vel=err }
+    }
+    assert pos<0.005 && vel<0.002
+    (pos,vel)
+}
+
+priv fn validate(engine:Option<gpu.Engine>,cases: [Kernel], scene: str, mut logs: std.text.Builder)
+    needs { Native,std.tasks.Tasks,gpu.Driver,std.sys.Host } {
+    let oracle = Kernel { name:"oracle",grid:false }
+    for s in cases {
+        let refdata = fixture(257,scene)
+        let check = fixture(257,scene)
+        for tick in 0u64..8 {
+            run(oracle,mut refdata,engine)
+            run(s,mut check,engine)
+            let (pos,vel) = verify_values(refdata.b,check.b)
+            logs.push_str("$scene,${s.name},$tick,$pos,$vel\n")
+            std.mem.swap(mut refdata.a,mut refdata.b)
+            std.mem.swap(mut check.a,mut check.b)
+        }
+    }
+}
+
+priv struct Record {
+    scene: str
+    n: u64
+    kernel: str
+    scope: str
+    method: str
+    ns: Vec<u64>
+    bytes: u64
+}
+
+priv fn usage() -> (i64,i64,u64,u64) needs { Native } {
+    let buf: [i64;32] = [0;32]
+    assert Native.usage(0,mut buf)==0
+    let info:[u64;64]=[0;64]
+    let ok=Native.info(Native.pid(),6,mut info)==0
+    ((buf[0]+buf[2])*1000000+buf[1]+buf[3],buf[4],if ok { info[8] } else { 0u64 },if ok { info[42] } else { 0u64 })
+}
+
+priv fn sweep(engine:Option<gpu.Engine>,cases: [Kernel], scene: str, n: u64, mut raw: std.text.Builder,
+              mut rows: Vec<Record>, mut skipped: std.text.Builder)
+    needs { Native,std.tasks.Tasks,gpu.Driver,std.sys.Host } {
+    let r=if scene=="density" { 48.0f32*(5000.0f32/n.to_f32()).sqrt() } else { 48.0f32 }
+    let cells=(1200.0f32/r).to_u64()*(800.0f32/r).to_u64()
+    let visits=if scene=="cluster" { n*n } else { 9*n*n/cells }
+    if visits>100000000 || n*56+4*(cells+1)>268435456 {
+        skipped.push_str("$scene,$n,all,budget\n")
+        return
+    }
+    let d = fixture(n,scene)
+    let include_pairs = n*n<=100000000
+    let count = if include_pairs { cases.len() } else { cases.len()/2 }
+    if !include_pairs { skipped.push_str("$scene,$n,pairs,visit limit\n") }
+    let samples: Vec<Vec<u64>> = Vec.filled(count,[])
+    std.sys.Stdio.eprintln("$scene $n")
+    for rep in 0u64..13 {
+        for j in 0..count {
+            let i = if rep%2==0 { (rep+j)%count } else { (rep+count-j)%count }
+            let (cpu0,_,_,e0) = usage()
+            let start = std.sys.Clock.now()
+            run(cases[i],mut d,engine)
+            let elapsed = std.sys.Clock.now()-start
+            let (cpu1,peak,rss,e1) = usage()
+            if rep>=2 {
+                samples[i].push(elapsed)
+                let energy=if e1>e0 && e0>0 { "${e1-e0}" } else { "" }
+                let percent=(cpu1-cpu0).to_f64()*100000.0/elapsed.to_f64()
+                raw.push_str("$scene,$n,${cases[i].name},${rep-2},$elapsed,${cpu1-cpu0},$peak,$rss,$percent,$energy\n")
+            }
+        }
+    }
+    for i in 0..count {
+        let g = cases[i].grid
+        let extra=if cases[i].kind>=4 && cases[i].kind<=6 { 20*(n+4) } else { 0u64 }
+        rows.push(Record { scene:scene.clone(), n, kernel:cases[i].name.clone(),
+            scope:"compute", method:if g {"grid"} else {"pairs"},
+            ns:samples[i].clone(),bytes:32*n+extra+if g { 4*(n+d.off.len()) } else { 0u64 } })
+    }
+}
+
+priv fn report(rows: [Record], base: str, file: str) needs { std.sys.Host } fails { std.sys.IoError } {
+    let out=std.text.Builder.new()
+    out.push_str("scene,n,kernel,scope,method,median_ns,p95_ns,p99_ns,steps_s,updates_s,working_bytes,bytes_per_particle,baseline,speedup,memory_reduction_pct\n")
+    for row in rows {
+        let times=row.ns.clone()
+        times.sort()
+        let med=times[times.len()/2]
+        let tail=times[times.len()-1]
+        let rate=1000000000.0f64/med.to_f64()
+        let key=if row.method=="pairs" && row.scope=="compute" { "$base-pairs" } else { base.clone() }
+        let compare=",,"
+        for other in rows {
+            if other.kernel==key && other.scope==row.scope && other.method==row.method && other.n==row.n && other.scene==row.scene {
+                let b=other.ns.clone()
+                b.sort()
+                let ratio=b[b.len()/2].to_f64()/med.to_f64()
+                let reduction=if other.bytes==0 { "" } else { "${100.0*(1.0-row.bytes.to_f64()/other.bytes.to_f64())}" }
+                compare="$key,$ratio,$reduction"
+            }
+        }
+        let bpp=if row.bytes==0 { "," } else { "${row.bytes},${row.bytes.to_f64()/row.n.to_f64()}" }
+        out.push_str("${row.scene},${row.n},${row.kernel},${row.scope},${row.method},$med,$tail,$tail,$rate,${rate*row.n.to_f64()},$bpp,$compare\n")
+    }
+    std.sys.Fs.write_atomic("results/$file.csv",out.view_of())?
+}
+
+pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
+    let action=std.sys.Env.arg(0) ?? ""
+    if action=="" { desktop.main()?; return }
+    if action=="matched-report" { matched_report()?; return }
+    if action=="report" { dashboard(std.sys.Env.arg(1) ?? "blood")?; return }
+    if action=="environment" { environment()?; return }
+    if action=="cold" { cold()?; return }
+    if action=="interpret" || action=="webgpu" { interpreted()?; return }
+    assert action=="bench" || action=="matched"
+    provide { std.Unsafe } {
+        provide { Native,gpu.Driver,Local,Ranges, std.tasks.PoolTasks } {
+            if action=="matched" { matched()?; return }
+            let cases = kernels()?
+            let engine=gpu.open(500000)
+            if engine is .Some(_) {
+                cases.push(Kernel { name:"metal",kind:3 })
+                cases.push(compile("metalcpp","clang++",["-std=c++20","-O3","-ffp-contract=off","-dynamiclib","-framework","Metal","-framework","Foundation","bench/kernels/metal.cpp"])?)
+            } else { std.sys.Stdio.eprintln("Metal unavailable") }
+            let size=cases.len()
+            for i in 0..size {
+                let s=cases[i]
+                cases.push(Kernel { name:"${s.name}-pairs",grid:false,bin:s.bin,force:s.force,kind:s.kind })
+            }
+            let logs=std.text.Builder.new()
+            logs.push_str("scene,kernel,tick_index,pos_error,velocity_error\n")
+            let scenes:[str;3]=["area","density","cluster"]
+            for scene in scenes { validate(engine,cases,scene,mut logs) }
+            std.sys.Fs.write_atomic("results/checks.csv",logs.view_of())?
+            bursts(cases,engine)?
+            let raw=std.text.Builder.new()
+            raw.push_str("scene,n,kernel,trial,ns,process_cpu_us,process_peak_rss_bytes,process_rss_bytes,cpu_pct_one_core,process_energy_nj\n")
+            let skipped=std.text.Builder.new()
+            skipped.push_str("scene,n,method,reason\n")
+            let rows: Vec<Record>=[]
+            let counts: [u64;11]=[1000,5000,10000,25000,50000,100000,250000,500000,1000000,2000000,5000000]
+            for scene in scenes {
+                for n in counts { sweep(engine,cases,scene,n,mut raw,mut rows,mut skipped) }
+            }
+            std.sys.Fs.write_atomic("results/raw.csv",raw.view_of())?
+            std.sys.Fs.write_atomic("results/skipped.csv",skipped.view_of())?
+            if engine is .Some(e) { gpu.close(e) }
+            report(rows,std.sys.Env.arg(1) ?? "blood","summary")?
+            chart(rows,std.sys.Env.arg(1) ?? "blood")?
+        }
+    }
+}
+
+priv fn bursts(cases:[Kernel],engine:Option<gpu.Engine>) needs { Native,gpu.Driver,std.tasks.Tasks,std.sys.Host } fails { std.sys.IoError } {
+    let out=std.text.Builder.new()
+    out.push_str("scene,n,kernel,pass,trial,ns\n")
+    let scenes:[str;3]=["area","density","cluster"]
+    for scene in scenes {
+        let d=fixture(10000,scene)
+        for pass in 0u64..2 {
+            for j in 0u64..cases.len() {
+                let i=if pass==0 { j } else { cases.len()-1-j }
+                if cases[i].name!="metal" && cases[i].name!="metalcpp" { continue }
+                let times:Vec<u64>=[]
+                for trial in 0u64..13 {
+                    let start=std.sys.Clock.now()
+                    run(cases[i],mut d,engine)
+                    let elapsed=std.sys.Clock.now()-start
+                    if trial>=2 {
+                        out.push_str("$scene,10000,${cases[i].name},$pass,${trial-2},$elapsed\n")
+                        times.push(elapsed)
+                    }
+                }
+                times.sort()
+                std.sys.Stdio.eprintln("burst $scene ${cases[i].name} median ${times[5]} ns")
+            }
+        }
+    }
+    std.sys.Fs.write_atomic("results/burst.csv",out.view_of())?
+}

@@ -1,0 +1,139 @@
+namespace study
+
+// All implementations enter through the same C ABI, including Blood.
+priv shareable extern service Ranges {
+    @indirect fn solve(addr:u64,a:[f32],mut out:[f32],first:u64,weights:[f32],k:u64,r:f32,
+                       nx:u64,ny:u64,off:[u32],ids:[u32],buf:[f32],stage:u64);
+}
+
+priv extern service Local {
+    @c_symbol("fair_bin")
+    fn bin() -> std.ffi.CFn<fn([f32],u64,u64,mut [u32],mut [u32]) -> ()>;
+    @c_symbol("fair_pack")
+    fn pack() -> std.ffi.CFn<fn([f32],[u32],[f32],u64,mut [f32]) -> ()>;
+    @c_symbol("fair_solve")
+    fn solve() -> std.ffi.CFn<fn([f32],mut [f32],u64,[f32],u64,f32,u64,u64,[u32],[u32],[f32],u64) -> ()>;
+    @indirect fn gather(addr:u64,a:[f32],ids:[u32],w:[f32],k:u64,mut buf:[f32]);
+}
+
+@c_fn("fair_bin")
+pub fn local_bin(a:[f32],nx:u64,ny:u64,mut off:[u32],mut ids:[u32]) {
+    plasma.grid(a,nx,ny,mut off,mut ids)
+}
+
+@c_fn("fair_pack")
+pub fn local_pack(a:[f32],ids:[u32],w:[f32],k:u64,mut buf:[f32]) {
+    plasma.pack(a,ids,w,k,true,mut buf)
+}
+
+@c_fn("fair_solve")
+pub fn local_solve(a:[f32],mut out:[f32],first:u64,w:[f32],k:u64,r:f32,nx:u64,ny:u64,
+                   off:[u32],ids:[u32],buf:[f32],stage:u64) {
+    if stage<2 { plasma.step(a,mut out,w,k,r,nx,ny,off,ids,stage==1) }
+    else if stage==2 { plasma.solve(a,mut out,first,w,k,r,nx,ny,off,ids,true) }
+    else { plasma.packed(a,mut out,first,buf,k,r,nx,ny,off,true,stage==4) }
+}
+
+@derive(Copy)
+priv struct Impl { bin:u64, pack:u64, solve:u64 }
+
+priv fn build_impl(name:str,program:str,args:Vec<str>) -> Impl needs { Native,std.sys.Host } fails { std.sys.IoError } {
+    let path="build/match-$name.dylib"
+    let cmd=std.sys.command(program)
+    cmd.args=args.clone()
+    cmd.args.push("-o")
+    cmd.args.push(path.clone())
+    let status=std.sys.Process.run_status(cmd)?
+    if !(status.status is .Code { code:0 }) {
+        std.sys.Stdio.eprintln(status.stderr)
+        assert false
+    }
+    let h=Native.open("$path\0",6)
+    assert h!=0
+    let bin=Native.symbol(h,"fair_bin\0")
+    let pack=Native.symbol(h,"fair_pack\0")
+    let solve=Native.symbol(h,"fair_solve\0")
+    assert bin!=0 && pack!=0 && solve!=0
+    Impl { bin,pack,solve }
+}
+
+priv fn implementations() -> Vec<Impl> needs { Native,Local,std.sys.Host } fails { std.sys.IoError } {
+    let rust=std.sys.Env.var("RUSTC") ?? "rustc"
+    [
+        Impl { bin:Local.bin().raw(), pack:Local.pack().raw(), solve:Local.solve().raw() },
+        build_impl("c","clang",["-std=c17","-O3","-ffp-contract=off","-dynamiclib","bench/kernels/matched.c"])?,
+        build_impl("cpp","clang++",["-x","c++","-std=c++20","-O3","-ffp-contract=off","-dynamiclib","bench/kernels/matched.c"])?,
+        build_impl("rust",rust,["--crate-type=cdylib","-C","opt-level=3","bench/kernels/matched.rs"])?
+    ]
+}
+
+priv fn chunks(addr:u64,a:[f32],mut out:[f32],w:[f32],r:f32,nx:u64,ny:u64,off:[u32],ids:[u32],buf:[f32],stage:u64)
+    needs { Ranges,std.tasks.Tasks } {
+    std.tasks.par_for_chunks_mut(mut out,256,|chunk:u64,mut dst:[f32]| -> () {
+        Ranges.solve(addr,a,mut dst,64*chunk,w,3,r,nx,ny,off,ids,buf,stage)
+    })
+}
+
+priv fn matched_step(f:Impl,mode:u64,mut d:Data) needs { Native,Local,Ranges,std.tasks.Tasks } {
+    let w:[f32;9]=[0.55,0.9,-0.6,-0.8,0.48,0.8,0.85,-0.7,0.46]
+    let stage=if mode==5 { 2u64 } else if mode==6 { 4u64 } else { mode }
+    if stage!=0 { Native.bin(f.bin,d.a,d.nx,d.ny,mut d.off,mut d.ids) }
+    if stage>=3 { Local.gather(f.pack,d.a,d.ids,w,3,mut d.buf) }
+    if mode>=5 { chunks(f.solve,d.a,mut d.b,w,d.r,d.nx,d.ny,d.off,d.ids,d.buf,stage) }
+    else { Ranges.solve(f.solve,d.a,mut d.b,0,w,3,d.r,d.nx,d.ny,d.off,d.ids,d.buf,stage) }
+    std.mem.swap(mut d.a,mut d.b)
+}
+
+priv fn lang(i:u64) -> str {
+    let labels:[str;4]=["blood","c","cpp","rust"]
+    labels[i].clone()
+}
+priv fn label(i:u64) -> str {
+    let labels:[str;7]=["pairs","grid","merged","packed","simd","parallel","wide"]
+    labels[i].clone()
+}
+
+priv fn gates(libs:[Impl]) needs { Native,Local,Ranges,std.sys.Host,std.tasks.Tasks } fails { std.sys.IoError } {
+    let scenes:[str;3]=["area","density","cluster"]
+    let checks=std.text.Builder.new()
+    checks.push_str("scene,stage,language,step,pos_error,velocity_error\n")
+    let w=plasma.preset(3)
+    for scene in scenes {
+        for mode in 0u64..7 {
+            for i in 0u64..4 {
+                let d=fixture(257,scene)
+                if scene!="cluster" {
+                    d.a[0]=0.0; d.a[1]=0.0; d.a[4]=1199.75; d.a[5]=799.75
+                    d.a[8]=0.0; d.a[9]=0.0
+                }
+                let a=d.a.clone()
+                let b=d.b.clone()
+                for t in 0u64..8 {
+                    plasma.step(a,mut b,w.rules,3,d.r,d.nx,d.ny,d.off,d.ids,false)
+                    matched_step(libs[i],mode,mut d)
+                    for at in 0..b.len() {
+                        if (b[at]-d.a[at]).abs()>0.001 {
+                            std.sys.Stdio.eprintln("diff $scene ${label(mode)} ${lang(i)} $t at $at ${b[at]} vs ${d.a[at]}")
+                            break
+                        }
+                    }
+                    let (p,v)=verify_values(b,d.a)
+                    checks.push_str("$scene,${label(mode)},${lang(i)},${t+1},$p,$v\n")
+                    std.mem.swap(mut a,mut b)
+                }
+            }
+        }
+    }
+    std.sys.Fs.write_atomic("results/matched/checks.csv",checks.view_of())?
+}
+
+priv fn matched() needs { Native,Local,Ranges,std.sys.Host,std.tasks.Tasks } fails { std.sys.IoError } {
+    let dir:Option<std.sys.Stat> = try { std.sys.Fs.stat("results/matched")? }
+    if dir is .None { std.sys.Fs.create_dir("results/matched")? }
+    let libs=implementations()?
+    assert std.tasks.Tasks.width()==8
+    gates(libs)?
+    std.sys.Stdio.eprintln("All matched gates passed")
+    sweep_matched(libs)?
+    matched_report()?
+}

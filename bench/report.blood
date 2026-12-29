@@ -1,0 +1,151 @@
+namespace study
+
+priv fn read_rows(file:str) -> Vec<Record> needs { std.sys.Fs } {
+    let lines=std.text.split(std.sys.Fs.read_text("results/$file.csv") ?? "","\n")
+    let rows:Vec<Record>=[]
+    for i in 1u64..lines.len() {
+        if lines[i]=="" { continue }
+        let f=std.text.split(lines[i],",")
+        assert f.len()==15
+        let time=std.num.parse_u64(f[5]) ?? 0u64
+        let tail=std.num.parse_u64(f[6]) ?? 0u64
+        assert time>0 && tail>=time
+        rows.push(Record { scene:f[0].clone(),n:std.num.parse_u64(f[1]) ?? 0u64,
+            kernel:f[2].clone(),scope:f[3].clone(),method:f[4].clone(),
+            ns:[time,time,tail],bytes:std.num.parse_u64(f[10]) ?? 0u64 })
+    }
+    rows
+}
+
+priv fn chart(rows:[Record],base:str) needs { std.sys.Host } fails { std.sys.IoError } {
+    let svg=std.text.Builder.new()
+    svg.push_str("<svg xmlns='http://www.w3.org/2000/svg' width='1280' height='1090' font-family='Helvetica Neue, sans-serif' fill='#f2f5fb'><rect width='1280' height='1090' fill='#101218'/><text x='44' y='53' font-size='30' font-weight='bold'>Plasma   /   Grid throughput</text><text x='44' y='85' fill='#adb9c7'>Median millions of particle updates per second. Higher is faster. Each panel has its own scale.</text>")
+    let names:[str;8]=["blood","merged","parallel","wide","cpp","rust","metal","metalcpp"]
+    let colors:[str;8]=["#dadbe2","#d2ff78","#50e5c3","#89a5ff","#f39670","#ff6781","#d29bff","#ffdc75"]
+    for j in 0u64..8 {
+        let x=44+j*146
+        svg.push_str("<circle cx='$x' cy='124' r='5' fill='${colors[j]}'/><text x='${x+14}' y='129'>${names[j]}</text>")
+    }
+    let scenes:[str;3]=["area","density","cluster"]
+    let titles:[str;3]=["Fixed area","Fixed expected density","Single-cell stress"]
+    for panel in 0u64..3 {
+        let top=175+panel*295
+        let counts:Vec<u64>=[]
+        let peak=0.001f64
+        for r in rows {
+            if r.scene==scenes[panel] && r.method=="grid" {
+                if r.kernel=="blood" { counts.push(r.n) }
+                let v=1000.0*r.n.to_f64()/r.ns[1].to_f64()
+                if v>peak { peak=v }
+            }
+        }
+        assert counts.len()>1
+        svg.push_str("<text x='44' y='$top' font-size='20' font-weight='bold'>${titles[panel]}</text>")
+        for mark in 0u64..4 {
+            let y=top+232-mark*66
+            let label=(peak*mark.to_f64()*100.0/3.0).to_u64()
+            svg.push_str("<text x='80' y='${y+4}' text-anchor='end' font-size='12'>${label/100}.${label/10%10}${label%10}</text><path stroke='#303542' d='M95 $y H1230'/>")
+        }
+        for j in 0u64..8 {
+            let points=std.text.Builder.new()
+            for i in 0..counts.len() {
+                let x=105+1100*i/(counts.len()-1)
+                if j==0 { svg.push_str("<text x='$x' y='${top+256}' text-anchor='middle' font-size='13'>${counts[i]/1000}k</text>") }
+                for r in rows {
+                    if r.kernel==names[j] && r.scene==scenes[panel] && r.n==counts[i] {
+                        let y=top+232-(198000.0*r.n.to_f64()/r.ns[1].to_f64()/peak).to_u64()
+                        points.push_str("$x,$y ")
+                        svg.push_str("<circle cx='$x' cy='$y' r='4' fill='${colors[j]}'><title>${names[j]}  ${r.n} particles  ${r.ns[1]} ns</title></circle>")
+                    }
+                }
+            }
+            svg.push_str("<polyline points='${points.to_str()}' fill='none' stroke='${colors[j]}' stroke-width='2'/>")
+        }
+    }
+    svg.push_str("<text x='44' y='1070' fill='#adb9c7'>Counts use equal spacing. Full timings, losses and comparisons against $base are in comparison.csv.</text></svg>")
+    std.sys.Fs.write_atomic("results/scaling.svg",svg.view_of())?
+}
+
+priv fn dashboard(base:str) needs { std.sys.Host } fails { std.sys.IoError } {
+    let rows=read_rows("summary")
+    let found=false
+    for r in rows { if r.kernel==base && r.method=="grid" { found=true } }
+    assert found
+    report(rows,base,"comparison")?
+    resources(rows)?
+    chart(rows,base)?
+}
+
+priv fn describe(program:str, args:Vec<str>) -> str needs { std.sys.Process } {
+    let cmd=std.sys.command(program)
+    cmd.args=args.clone()
+    let out:Option<std.sys.Output> = try { std.sys.Process.run_status(cmd)? }
+    if out is .Some(o) { return o.stdout.clone() }
+    "unavailable\n"
+}
+
+pub fn environment() needs { std.sys.Host } fails { std.sys.IoError } {
+    let log=std.text.Builder.new()
+    log.push_str(describe("sw_vers",[]))
+    log.push_str(describe("sysctl",["machdep.cpu.brand_string","hw.memsize","hw.ncpu"]))
+    log.push_str(describe("deno",["--version"]))
+    let tools:[str;6]=["blood","clang","clang++",std.sys.Env.var("RUSTC") ?? "rustc","node",std.sys.Env.var("PYTHON") ?? "python3"]
+    for t in tools { log.push_str(describe(t,["--version"])) }
+    let envs:[str;2]=["NUMPY_PYTHON","MPS_PYTHON"]
+    for key in envs {
+        if std.sys.Env.var(key) is .Some(exe) {
+            let version=describe(exe,["--version"])
+            log.push_str("$key  $version")
+            let dir=std.path.parent(exe) ?? "."
+            let libs=std.sys.Fs.list("$dir/../lib") ?? []
+            for folder in libs {
+                if folder.name.starts_with("python3") {
+                    let packages=std.sys.Fs.list("$dir/../lib/${folder.name}/site-packages") ?? []
+                    for pkg in packages {
+                        if (pkg.name.starts_with("torch-") || pkg.name.starts_with("numpy-")) && pkg.name.ends_with(".dist-info") { log.push_str("${pkg.name}\n") }
+                    }
+                }
+            }
+        }
+    }
+    let paths:[str;6]=["build/Plasma","build/study","build/c.dylib","build/cpp.dylib","build/rust.dylib","build/metalcpp.dylib"]
+    for p in paths {
+        let stat:Option<std.sys.Stat> = try { std.sys.Fs.stat(p)? }
+        if stat is .Some(f) { log.push_str("$p  ${f.len} bytes\n") }
+    }
+    std.sys.Fs.write_atomic("results/environment.txt",log.view_of())?
+}
+
+// Process-level counters are shared by all cases. Never add them to the
+// logical buffer size or subtract process peaks to estimate solver memory.
+priv fn resources(rows:[Record]) needs { std.sys.Host } fails { std.sys.IoError } {
+    let lines=std.text.split(std.sys.Fs.read_text("results/raw.csv") ?? "","\n")
+    let table:Vec<Vec<str>>=[]
+    for i in 1u64..lines.len() {
+        if lines[i]!="" { table.push(std.text.split(lines[i],",")) }
+    }
+    let out=std.text.Builder.new()
+    out.push_str("scene,n,kernel,median_rss_bytes,peak_process_bytes,cpu_pct_one_core,energy_samples,median_nonzero_process_nj_per_step,known_output_allocations_per_step\n")
+    for r in rows {
+        let n="${r.n}"
+        let rss:Vec<u64>=[]
+        let energy:Vec<u64>=[]
+        let peak=0u64
+        let cpu=0.0f64
+        for f in table {
+            if f[0]!=r.scene || f[1]!=n || f[2]!=r.kernel { continue }
+            let high=std.num.parse_u64(f[6]) ?? 0u64
+            if high>peak { peak=high }
+            rss.push(std.num.parse_u64(f[7]) ?? 0u64)
+            cpu+=std.num.parse_f64(f[8]) ?? 0.0f64
+            if f[9]!="" { energy.push(std.num.parse_u64(f[9]) ?? 0u64) }
+        }
+        assert rss.len()==11
+        rss.sort()
+        energy.sort()
+        let value=if energy.len()>0 { "${energy[energy.len()/2]}" } else { "" }
+        let fresh=if r.kernel.starts_with("fresh") { 1u64 } else { 0u64 }
+        out.push_str("${r.scene},$n,${r.kernel},${rss[5]},$peak,${cpu/11.0},${energy.len()},$value,$fresh\n")
+    }
+    std.sys.Fs.write_atomic("results/resources.csv",out.view_of())?
+}

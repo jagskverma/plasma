@@ -1,0 +1,92 @@
+namespace plasma
+
+// Cell-order structure of arrays. One force-weight plane per responding
+// species avoids indirect reads and integer remainder in the SIMD loop.
+pub fn pack(a:[f32],ids:[u32],rules:[f32],k:u64,spatial:bool,mut buf:[f32]) {
+    let n=a.len()/4
+    let stride=n+4
+    assert buf.len()>=(k+2)*stride
+    for q in 0..n {
+        let j=if spatial { ids[q].to_u64() } else { q }
+        buf[q]=a[4*j]
+        buf[q+stride]=a[4*j+1]
+        for row in 0..k { buf[(row+2)*stride+q]=rules[row*k+j%k] }
+    }
+}
+
+@inline(always)
+priv fn periodic(v:simd<f32,4>,half:f32) -> simd<f32,4> {
+    let size=std.simd.f32x4.splat(2.0*half)
+    std.simd.f32x4.select(v>half,v-size,std.simd.f32x4.select(v< -half,v+size,v))
+}
+
+pub fn packed(a:[f32],mut out:[f32],first:u64,buf:[f32],k:u64,r:f32,nx:u64,ny:u64,
+              offsets:[u32],spatial:bool,vector:bool) {
+    let n=a.len()/4
+    let stride=n+4
+    for local in 0..out.len()/4 {
+        let i=first+local
+        let x=a[4*i]
+        let y=a[4*i+1]
+        let cx=cell(x,1200.0,nx)
+        let cy=cell(y,800.0,ny)
+        let seam=cx==0 || cx+1==nx
+        let bands=if !spatial { 1u64 } else if seam { 9u64 } else { 3u64 }
+        let row=(i%k+2)*stride
+        let ax=0.0f32
+        let ay=0.0f32
+        for h in 0..bands {
+            let u=if seam { h%3 } else { 0u64 }
+            let v=if seam { h/3 } else { h }
+            let c=(cx+nx+u-1)%nx+nx*((cy+ny+v-1)%ny)
+            let width=if seam { 1u64 } else { 3u64 }
+            let lo=if spatial { offsets[c].to_u64() } else { 0u64 }
+            let hi=if spatial { offsets[c+width].to_u64() } else { n }
+            let q=lo
+            if vector {
+                while q+4<=hi {
+                    let dx=periodic(std.simd.f32x4.load_slice(buf,q)-x,600.0)
+                    let dy=periodic(std.simd.f32x4.load_slice(buf,q+stride)-y,400.0)
+                    let d2=dx*dx+dy*dy
+                    let d=std.simd.f32x4.max(d2, std.simd.f32x4.splat(0.000001)).sqrt()
+                    let z=d/r
+                    let w=std.simd.f32x4.load_slice(buf,q+row)
+                    let f=std.simd.f32x4.select(z<0.18,z/0.18-1.0,w*(1.0-((z-0.59)/0.41).abs()))
+                    let zero=std.simd.f32x4.splat(0.0)
+                    let scale=std.simd.f32x4.select(d2<r*r,std.simd.f32x4.select(d2>0.000001,f/d,zero),zero)
+                    let fx=(dx*scale).to_array()
+                    let fy=(dy*scale).to_array()
+                    for lane in 0u64..4 { ax+=fx[lane]; ay+=fy[lane] }
+                    q+=4
+                }
+            }
+            for j in q..hi {
+                let dx=delta(buf[j]-x,1200.0)
+                let dy=delta(buf[j+stride]-y,800.0)
+                let d2=dx*dx+dy*dy
+                if d2>0.000001 && d2<r*r {
+                    let d=d2.sqrt()
+                    let z=d/r
+                    let f=if z<0.18 { z/0.18-1.0 } else { buf[j+row]*(1.0-((z-0.59)/0.41).abs()) }
+                    ax+=dx*(f/d)
+                    ay+=dy*(f/d)
+                }
+            }
+        }
+        let vx=a[4*i+2]*0.88+ax*0.085
+        let vy=a[4*i+3]*0.88+ay*0.085
+        let speed=(vx*vx+vy*vy).sqrt()
+        let scale=if speed>6.0 { 6.0/speed } else { 1.0f32 }
+        out[4*local]=wrap(x+vx*scale,1200.0)
+        out[4*local+1]=wrap(y+vy*scale,800.0)
+        out[4*local+2]=vx*scale
+        out[4*local+3]=vy*scale
+    }
+}
+
+pub fn wide(a:[f32],mut out:[f32],buf:[f32],k:u64,r:f32,nx:u64,ny:u64,
+            offsets:[u32],spatial:bool) needs { std.tasks.Tasks } {
+    std.tasks.par_for_chunks_mut(mut out,256,|chunk:u64,mut dst:[f32]| -> () {
+        packed(a,mut dst,chunk*64,buf,k,r,nx,ny,offsets,spatial,true)
+    })
+}

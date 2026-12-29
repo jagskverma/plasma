@@ -1,0 +1,86 @@
+namespace desktop
+
+// Direct AppKit and CoreGraphics ABI. No compiled bridge or callbacks.
+@repr(transparent) @derive(Copy)
+priv struct Obj { priv raw: u64 }
+@repr(C) @derive(Copy)
+priv struct Point { x:f64, y:f64 }
+@repr(C) @derive(Copy)
+priv struct Rect { x:f64, y:f64, w:f64, h:f64 }
+
+priv extern service Mac {
+    @objc_class("NSApplication") fn app_class() -> Obj;
+    @objc_class("NSWindow") fn window_class() -> Obj;
+    @objc_class("NSImageView") fn view_class() -> Obj;
+    @objc_class("NSImage") fn image_class() -> Obj;
+    @objc_class("NSGraphicsContext") fn context_class() -> Obj;
+    @objc_class("NSString") fn string_class() -> Obj;
+    @objc_class("NSColor") fn color_class() -> Obj;
+    @objc_class("NSFont") fn font_class() -> Obj;
+    @objc_class("NSMutableDictionary") fn dict_class() -> Obj;
+    @objc_class("NSDate") fn date_class() -> Obj;
+    @objc("sharedApplication") fn shared(cls:Obj) -> Obj;
+    @objc("setActivationPolicy:") fn policy(app:Obj,value:i64) -> bool;
+    @objc("finishLaunching") fn launch(app:Obj);
+    @objc("activateIgnoringOtherApps:") fn activate(app:Obj,flag:bool);
+    @objc("alloc") fn alloc(cls:Obj) -> Obj;
+    @objc("release") fn release(obj:Obj);
+    @objc("initWithContentRect:styleMask:backing:defer:") fn window(obj:Obj, move frame:Rect,style:u64,backing:u64,later:bool) -> Obj;
+    @objc("setReleasedWhenClosed:") fn close_policy(obj:Obj,flag:bool);
+    @objc("setTitle:") fn title(win:Obj,s:Obj);
+    @objc("setContentView:") fn set_view(win:Obj,v:Obj);
+    @objc("center") fn center(win:Obj);
+    @objc("makeKeyAndOrderFront:") fn show(win:Obj,sender:u64);
+    @objc("isVisible") fn visible(win:Obj) -> bool;
+    @objc("initWithFrame:") fn view(obj:Obj,move frame:Rect) -> Obj;
+    @objc("setImage:") fn present(viewer:Obj,img:Obj);
+    @objc("displayIfNeeded") fn display(win:Obj);
+    @objc("initWithCGImage:size:") fn image(obj:Obj,img:u64,move size:Point) -> Obj;
+    @objc("graphicsContextWithCGContext:flipped:") fn graphics(cls:Obj,cg:u64,flipped:bool) -> Obj;
+    @objc("setCurrentContext:") fn set_context(cls:Obj,context:Obj);
+    @objc("saveGraphicsState") fn save(cls:Obj);
+    @objc("restoreGraphicsState") fn restore(cls:Obj);
+    @objc_class("NSBitmapImageRep") fn rep_class() -> Obj;
+    @objc("initWithCGImage:") fn rep(obj:Obj,img:u64) -> Obj;
+    @objc("representationUsingType:properties:") fn png(rep:Obj,t:u64,props:Obj) -> Obj;
+    @objc("writeToFile:atomically:") fn write(data:Obj,path:Obj,atomic:bool) -> bool;
+    @objc("currentContext") fn current(cls:Obj) -> Obj;
+    @objc("CGContext") fn cg(ctx:Obj) -> u64;
+    @objc("stringWithUTF8String:") fn string(cls:Obj,@ptr bytes:[u8]) -> Obj;
+    @objc("colorWithRed:green:blue:alpha:") fn color(cls:Obj,r:f64,g:f64,b:f64,a:f64) -> Obj;
+    @objc("systemFontOfSize:weight:") fn font(cls:Obj,size:f64,weight:f64) -> Obj;
+    @objc("dictionary") fn dict(cls:Obj) -> Obj;
+    @objc("setObject:forKey:") fn put(dict:Obj,obj:Obj,key:Obj);
+    @objc("drawAtPoint:withAttributes:") fn draw(str_obj:Obj,move pos:Point,attrs:Obj);
+    @objc("distantPast") fn past(cls:Obj) -> Obj;
+    @objc("nextEventMatchingMask:untilDate:inMode:dequeue:") fn event(app:Obj,mask:u64,until:Obj,mode:Obj,take:bool) -> Option<Obj>;
+    @objc("sendEvent:") fn send(app:Obj,e:Obj);
+    @objc("type") fn kind(e:Obj) -> u64;
+    @objc("keyCode") fn key(e:Obj) -> u16;
+    @objc("locationInWindow") fn location(e:Obj) -> Point;
+    fn pool() -> u64 = "objc_autoreleasePoolPush";
+    fn drain(token:u64) = "objc_autoreleasePoolPop";
+    fn fill(ctx:u64,r:f64,g:f64,b:f64,a:f64) = "CGContextSetRGBFillColor";
+    fn rect(ctx:u64,move frame:Rect) = "CGContextFillRect";
+    fn rgb() -> u64 = "CGColorSpaceCreateDeviceRGB";
+    fn free_rgb(space:u64) = "CGColorSpaceRelease";
+    fn bitmap(@ptr mut data:[u32],w:u64,h:u64,bits:u64,stride:u64,space:u64,flags:u32) -> u64 = "CGBitmapContextCreate";
+    fn snapshot(bitmap:u64) -> u64 = "CGBitmapContextCreateImage";
+    fn blit(ctx:u64,move frame:Rect,img:u64) = "CGContextDrawImage";
+    fn free_img(img:u64) = "CGImageRelease";
+    fn free_ctx(ctx:u64) = "CGContextRelease";
+}
+
+priv fn ns(s:str) -> Obj needs { Mac } { Mac.string(Mac.string_class(),"$s\0") }
+
+priv fn rect(ctx:u64,x:f64,y:f64,w:f64,h:f64,c:u32) needs { Mac } {
+    Mac.fill(ctx,(c>>16).to_f64()/255.0,((c>>8)&255).to_f64()/255.0,(c&255).to_f64()/255.0,1.0)
+    Mac.rect(ctx,Rect { x,y:800.0-y-h,w,h })
+}
+
+priv fn text(s:str,x:f64,y:f64,size:f64,c:u32) needs { Mac } {
+    let attr=Mac.dict(Mac.dict_class())
+    Mac.put(attr,Mac.font(Mac.font_class(),size,0.2),ns("NSFont"))
+    Mac.put(attr,Mac.color(Mac.color_class(),(c>>16).to_f64()/255.0,((c>>8)&255).to_f64()/255.0,(c&255).to_f64()/255.0,1.0),ns("NSColor"))
+    Mac.draw(ns(s),Point { x,y:800.0-y-size*1.25 },attr)
+}

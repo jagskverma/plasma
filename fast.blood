@@ -1,0 +1,69 @@
+namespace plasma
+
+// One worker writes only its own contiguous range. Rows are merged in
+// left-to-right order unless a periodic seam splits the three bins.
+pub fn solve(a: [f32], mut out: [f32], first: u64, rules: [f32], k: u64, r: f32,
+              nx: u64, ny: u64, offsets: [u32], ids: [u32], spatial: bool) {
+    let n = a.len()/4
+    for local in 0..out.len()/4 {
+        let i = first + local
+        let x = a[4*i]
+        let y = a[4*i+1]
+        let cx = cell(x,1200.0,nx)
+        let cy = cell(y,800.0,ny)
+        let seam = cx == 0 || cx+1 == nx
+        let bands = if !spatial { 1u64 } else if seam { 9u64 } else { 3u64 }
+        let row = (i%k)*k
+        let ax = 0.0f32
+        let ay = 0.0f32
+        for h in 0..bands {
+            let dxbin = if seam { h%3 } else { 0u64 }
+            let dybin = if seam { h/3 } else { h }
+            let c = (cx+nx+dxbin-1)%nx + nx*((cy+ny+dybin-1)%ny)
+            let width = if seam { 1u64 } else { 3u64 }
+            let lo = if spatial { offsets[c].to_u64() } else { 0u64 }
+            let hi = if spatial { offsets[c+width].to_u64() } else { n }
+            let shift_x = if !seam || dxbin == 1 { 0.0f32 }
+                else if cx == 0 && dxbin == 0 { -1200.0f32 }
+                else if cx+1 == nx && dxbin == 2 { 1200.0f32 } else { 0.0f32 }
+            let shift_y = if cy == 0 && dybin == 0 { -800.0f32 }
+                else if cy+1 == ny && dybin == 2 { 800.0f32 } else { 0.0f32 }
+            for q in lo..hi {
+                let j = if spatial { ids[q].to_u64() } else { q }
+                let sx = a[4*j]-x
+                let sy = a[4*j+1]-y
+                let dx = if spatial { sx+shift_x } else { delta(sx,1200.0) }
+                let dy = if spatial { sy+shift_y } else { delta(sy,800.0) }
+                let d2 = dx*dx+dy*dy
+                if d2 > 0.000001 && d2 < r*r {
+                    let d = d2.sqrt()
+                    let u = d/r
+                    let f = if u < 0.18 { u/0.18-1.0 }
+                        else { rules[row+j%k]*(1.0-((u-0.59)/0.41).abs()) }
+                    ax += dx*(f/d)
+                    ay += dy*(f/d)
+                }
+            }
+        }
+        let vx = a[4*i+2]*0.88 + ax*0.085
+        let vy = a[4*i+3]*0.88 + ay*0.085
+        let speed = (vx*vx+vy*vy).sqrt()
+        let scale = if speed > 6.0 { 6.0/speed } else { 1.0f32 }
+        out[4*local] = wrap(x+vx*scale,1200.0)
+        out[4*local+1] = wrap(y+vy*scale,800.0)
+        out[4*local+2] = vx*scale
+        out[4*local+3] = vy*scale
+    }
+}
+
+pub fn serial(a: [f32], mut b: [f32], rules: [f32], k: u64, r: f32,
+              nx: u64, ny: u64, offsets: [u32], ids: [u32], spatial: bool) {
+    solve(a,mut b,0,rules,k,r,nx,ny,offsets,ids,spatial)
+}
+
+pub fn parallel(a: [f32], mut b: [f32], rules: [f32], k: u64, r: f32,
+                nx: u64, ny: u64, offsets: [u32], ids: [u32], spatial: bool) needs { std.tasks.Tasks } {
+        std.tasks.par_for_chunks_mut(mut b,256,|chunk: u64, mut dst: [f32]| -> () {
+            solve(a,mut dst,chunk*64,rules,k,r,nx,ny,offsets,ids,spatial)
+        })
+}

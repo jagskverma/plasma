@@ -1,0 +1,236 @@
+namespace desktop
+
+priv fn control(mut s:Session,x:u64,y:u64,has_gpu:bool) needs { std.sys.Fs } {
+    if y>=60 && y<92 {
+        if x>=20 && x<544 { set_scene(mut s,(x-20)/132) }
+        if x>=752 && x<848 {
+            let data=std.json.encode<plasma.Preset>(s.w.p)
+            s.notice=try { std.sys.Fs.write_atomic(s.file,data)?; "Exported to ${s.file}" }
+                catch { std.sys.IoError { .. } => "Cannot write preset.json" }
+        } else if x>=652 && x<744 {
+            let bytes=std.sys.Fs.read_regular_bounded(s.file,4096) ?? std.bytes.Bytes.with_capacity(0)
+            let raw=bytes.to_str() ?? ""
+            let parsed:Option<plasma.Preset> = try { std.json.decode<plasma.Preset>(raw)? }
+            s.notice="Invalid or missing preset.json"
+            if parsed is .Some(p) {
+                if plasma.valid(p) {
+                    s.w.p=p.clone()
+                    s.selected=1
+                    reset(mut s)
+                    s.notice="Imported ${s.file}"
+                    s.scene=4
+                }
+            }
+        }
+    }
+    if y>=676 && y<708 {
+        if x>=20 && x<130 { s.paused = !s.paused }
+        if x>=140 && x<220 { s.paused=true; s.once=true }
+        if x>=230 && x<328 { reset(mut s) }
+    }
+    if x<890 || x>1144 { return }
+    let k=s.w.p.k
+    if x>=916 && x<1144 && y>=102 && y<330 {
+        s.selected=((y-102)*k/228)*k+(x-916)*k/228
+    }
+    if y>=361 && y<400 {
+        let at=if x<894 { 894u64 } else if x>1142 { 1142u64 } else { x }
+        s.w.p.rules[s.selected]=((at-894)*200/248).to_f32()/100.0-1.0
+        s.scene=4
+    }
+    if y>=405 && y<589 && x>=1064 && (y-405)%46<32 {
+        let more=x>=1107
+        let field=(y-405)/46
+        s.scene=4
+        if field==0 && ((more && k<6)||(!more && k>2)) {
+            plasma.species(mut s.w.p,if more { k+1 } else { k-1 })
+            s.selected=1
+        }
+        if field==1 {
+            let n=s.w.p.n
+            let jump=if n<512 || (!more&&n==512) { 64u64 } else { 512u64 }
+            if more { s.w.p.n=if n+jump>32768 { 32768u64 } else { n+jump } }
+            else { s.w.p.n=if n<jump+64 { 64u64 } else { n-jump } }
+            reset(mut s)
+        }
+        if field==2 {
+            if more && s.w.p.radius<160 { s.w.p.radius+=1 }
+            if !more && s.w.p.radius>16 { s.w.p.radius-=1 }
+        }
+        if field==3 {
+            if more && s.w.p.seed<2147483646 { s.w.p.seed+=1 }
+            if !more && s.w.p.seed>1 { s.w.p.seed-=1 }
+            reset(mut s)
+        }
+    }
+    if y>=597 && y<629 { s.w.p.crowded= !s.w.p.crowded; reset(mut s); s.scene=4 }
+    if y>=682 && y<714 { s.w.mode=(s.w.mode+1)%6; if !has_gpu && s.w.mode==3 { s.w.mode=4 } }
+    if y>=728 && y<760 { s.w.spatial= !s.w.spatial }
+}
+
+priv fn app() needs { Mac,gpu.Driver,std.sys.Host,std.tasks.Tasks } fails { std.sys.IoError } {
+    let boot=std.sys.Clock.now()
+    let pool=Mac.pool()
+    defer Mac.drain(pool)
+    let app=Mac.shared(Mac.app_class())
+    let _=Mac.policy(app,0)
+    Mac.launch(app)
+    let box=Rect { x:0.0,y:0.0,w:1180.0,h:800.0 }
+    let win=Mac.window(Mac.alloc(Mac.window_class()),box,7,2,false)
+    Mac.close_policy(win,false)
+    Mac.title(win,ns("Plasma   /   Blood"))
+    let viewer=Mac.view(Mac.alloc(Mac.view_class()),box)
+    Mac.set_view(win,viewer)
+    Mac.center(win)
+    Mac.show(win,0)
+    Mac.activate(app,true)
+    let engine=gpu.open(32768)
+    let has_gpu=engine is .Some(_)
+    let s=session()
+    let executable=std.sys.Process.self_path() ?? ""
+    if executable.ends_with("/Contents/MacOS/Plasma") {
+        let home=std.sys.Env.var("HOME") ?? "."
+        s.file="$home/Plasma-preset.json"
+    }
+
+    let start=std.sys.Clock.now()
+    let period=start
+    let frames=0u64
+    let action=std.sys.Env.arg(0) ?? ""
+    let testmode=action=="profile"
+    if testmode && has_gpu { s.w.mode=3 }
+    let counts:[u64;6]=[1000,5000,6144,10000,25000,32768]
+    let trial=0u64
+    let summary=std.text.Builder.new()
+    summary.push_str("n,mode,mean_ns,p95_ns,p99_ns,submissions_s,meets_submission_budget\n")
+    let times:Vec<u64>=[]
+    let sum=0u64
+    if testmode { s.w.p.n=counts[0]; reset(mut s) }
+    let raw=std.text.Builder.new()
+    raw.push_str("n,tick,grid_ns,force_ns,draw_submit_ns,total_ns,mode\n")
+    let quit=false
+    let dirty=true
+    while !quit && Mac.visible(win) {
+        let inner=Mac.pool()
+        let now=std.sys.Clock.now()
+        loop {
+            let .Some(e)=Mac.event(app,18446744073709551615u64,Mac.past(Mac.date_class()),ns("kCFRunLoopDefaultMode"),true) else { break }
+            let kind=Mac.kind(e)
+            if kind==10 {
+                let key=Mac.key(e)
+                if key==12 { quit=true }
+                if key==49 { s.paused= !s.paused }
+                if key==15 { reset(mut s) }
+                dirty=true
+            } else if kind==1 || kind==6 {
+                let pt=Mac.location(e)
+                let y=800.0-pt.y
+                if pt.x>=0.0 && y>=0.0 && (kind==1 || (y>=361.0 && y<400.0)) {
+                    control(mut s,pt.x.to_u64(),y.to_u64(),has_gpu)
+                    dirty=true
+                } else { Mac.send(app,e) }
+            } else { Mac.send(app,e) }
+        }
+        if !s.paused || s.once || dirty {
+            if !s.paused || s.once { plasma.advance(mut s.w,engine); s.once=false }
+            let draw=std.sys.Clock.now()
+            if s.w.tick==0 || !s.paused || dirty { raster(mut s.pixels,s.w.a,s.w.p.k) }
+            present(viewer,win,mut s,false)
+            let end=std.sys.Clock.now()
+            if action=="startup" {
+                std.sys.Fs.write_atomic("results/startup.txt","Entry to first submitted frame in ns    ${end-boot}\n")?
+                quit=true
+            }
+            s.draw_ns=end-draw
+            for i in 1u64..180 { s.history[i-1]=s.history[i] }
+            s.history[179]=end-now
+            frames+=1
+            if end-period>=500000000 {
+                s.fps=frames*1000000000/(end-period)
+                period=end
+                frames=0
+            }
+            dirty=false
+            if testmode {
+                if trial==0 && s.w.tick==1 && (!has_gpu || s.w.mode==3) { std.sys.Fs.write_atomic("results/startup.txt","Entry to first submitted frame in ns    ${end-boot}\n")? }
+                if s.w.tick>20 {
+                    raw.push_str("${s.w.p.n},${s.w.tick},${s.w.grid_ns},${s.w.force_ns},${s.draw_ns},${end-now},${s.w.mode}\n")
+                    times.push(end-now)
+                    sum+=end-now
+                }
+                if s.w.tick==320 {
+                    times.sort()
+                    let mean=sum/300
+                    let met=times[284]<=16666667 && mean<=16666667
+                    summary.push_str("${s.w.p.n},${s.w.mode},$mean,${times[284]},${times[296]},${1000000000.0/mean.to_f64()},$met\n")
+                    if trial==2 { present(viewer,win,mut s,true) }
+                    times=[]
+                    sum=0
+                    trial+=1
+                    if trial==counts.len() && has_gpu && s.w.mode==3 { trial=0; s.w.mode=5 }
+                    if trial==counts.len() { quit=true } else { s.w.p.n=counts[trial]; reset(mut s) }
+                }
+            }
+        }
+        Mac.drain(inner)
+        let elapsed=std.sys.Clock.now()-now
+        if !testmode && elapsed<16666667 { std.sys.Clock.sleep(std.time.nanos(16666667-elapsed)) }
+    }
+    if testmode {
+        assert trial==counts.len()
+        std.sys.Fs.write_atomic("results/frames.csv",raw.view_of())?
+        std.sys.Fs.write_atomic("results/render.csv",summary.view_of())?
+    }
+    if engine is .Some(g) { gpu.close(g) }
+}
+
+pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
+        provide { Mac,gpu.Driver,std.tasks.PoolTasks } { app()? }
+}
+
+test "transport, live controls and replay" {
+    provide { std.sys.SystemFs } {
+        let s=session()
+        control(mut s,60,690,false)
+        assert s.paused
+        control(mut s,170,690,false)
+        assert s.once
+        control(mut s,280,690,false)
+        assert !s.once && s.paused && s.w.tick==0
+        control(mut s,170,70,false)
+        assert s.w.p.k==2 && s.w.p.n==4096
+        control(mut s,1120,415,false)
+        assert s.w.p.k==3
+        control(mut s,931,110,false)
+        control(mut s,894,376,false)
+        assert s.w.p.rules[0]== -1.0
+        control(mut s,1112,461,false)
+        assert s.w.p.n==4608 && s.w.a.len()==18432
+        control(mut s,1112,501,false)
+        assert s.w.p.radius==65
+        control(mut s,1091,555,false)
+        assert s.w.p.seed==400
+        control(mut s,1000,610,false)
+        assert s.w.p.crowded
+        control(mut s,1000,742,false)
+        assert !s.w.spatial
+        raster(mut s.pixels,s.w.a,s.w.p.k)
+        let at=(s.w.a[1]*547.0/800.0).to_u64()*828+(s.w.a[0]*823.0/1200.0).to_u64()+1658
+        assert s.pixels[at]!=s.pixels[0]
+    }
+}
+
+test "invalid import preserves state and valid export restores edited preset" {
+    provide { std.sys.MemFs } {
+        let s=session()
+        s.w.p.seed=189
+        s.w.p.rules[1]= -0.35
+        control(mut s,780,74,false)
+        set_scene(mut s,2)
+        control(mut s,668,74,false)
+        assert s.w.p.seed==189 && s.w.p.rules[1]== -0.35
+        std.sys.Fs.write_atomic(s.file,"{}")?
+        control(mut s,668,74,false)
+        assert s.w.p.seed==189
+    }
+}
