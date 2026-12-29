@@ -1,0 +1,71 @@
+namespace study
+
+@c_fn("fair_brain")
+pub fn blood_brain(w:[f32],x:[f32],mut out:[f32],n:u64) {
+    evolution.think(w,x,mut out,n)
+}
+
+priv fn load_brain(name:str,program:str,args:Vec<str>) -> u64 needs { Native,std.sys.Host } fails { std.sys.IoError } {
+    let path="build/brain-$name.dylib"
+    let cmd=std.sys.command(program)
+    cmd.args=args.clone()
+    cmd.args.push("-o")
+    cmd.args.push(path.clone())
+    let result=std.sys.Process.run_status(cmd)?
+    if !(result.status is .Code { code:0 }) { std.sys.Stdio.eprintln(result.stderr); assert false }
+    let h=Native.open("$path\0",6)
+    assert h!=0
+    let addr=Native.symbol(h,"fair_brain\0")
+    assert addr!=0
+    addr
+}
+
+priv fn compare_brains() needs { Native,Local,std.sys.Host } fails { std.sys.IoError } {
+    let rust=std.sys.Env.var("RUSTC") ?? "rustc"
+    let addrs:[u64;4]=[Local.brain().raw(),
+        load_brain("c","clang",["-O3","-std=c17","-ffp-contract=off","-dynamiclib","bench/kernels/brain.c"])?,
+        load_brain("cpp","clang++",["-x","c++","-std=c++20","-O3","-ffp-contract=off","-dynamiclib","bench/kernels/brain.c"])?,
+        load_brain("rust",rust,["--crate-type=cdylib","-C","opt-level=3","bench/kernels/brain.rs"])?]
+    let raw=std.text.Builder.new()
+    let table=std.text.Builder.new()
+    raw.push_str("n,block,slot,language,repeats,total_ns,max_abs_error\n")
+    table.push_str("n,language,median_ns,p95_ns,controllers_per_second\n")
+    let sizes:[u64;3]=[512,2048,8192]
+    let seed=709u64
+    for n in sizes {
+        let a=evolution.create(709,n,n)
+        for t in 0u64..6 { evolution.step(mut a) }
+        assert a.n==n
+        let out=Vec.filled(8*n,0.0f32)
+        let times:Vec<Vec<u64>> = Vec.filled(4,[])
+        let seq=orders(mut seed)
+        let repeats=32768/n
+        for block in 0u64..27 {
+            for slot in 0u64..4 {
+                let l=seq[block%24][slot]
+                let addr=addrs[l]
+                for j in 0..out.len() { out[j]=100.0 }
+                let start=std.sys.Clock.now()
+                for rep in 0..repeats { Native.decide(addr,a.genes,a.inputs,mut out,n) }
+                let duration=std.sys.Clock.now()-start
+                let error=0.0f32
+                for j in 0..out.len() {
+                    let diff=(out[j]-a.brain[j]).abs()
+                    assert diff<=0.00001
+                    if diff>error { error=diff }
+                }
+                if block>=3 {
+                    times[l].push(duration)
+                    raw.push_str("$n,${block-3},$slot,${lang(l)},$repeats,$duration,$error\n")
+                }
+            }
+        }
+        for i in 0u64..4 {
+            let mid=median_ns(mut times[i])/repeats.to_f64()
+            let tail=times[i][22].to_f64()/repeats.to_f64()
+            table.push_str("$n,${lang(i)},$mid,$tail,${n.to_f64()*1000000000.0/mid}\n")
+        }
+    }
+    std.sys.Fs.write_atomic("results/evolution/brains-raw.csv",raw.view_of())?
+    std.sys.Fs.write_atomic("results/evolution/brains.csv",table.view_of())?
+}

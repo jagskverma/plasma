@@ -4,7 +4,11 @@ priv fn control(mut s:Session,x:u64,y:u64,has_gpu:bool) needs { std.sys.Fs } {
     if tool_control(mut s,x,y) { return }
     if y>=60 && y<92 {
         if x>=20 && x<544 { set_scene(mut s,(x-20)/132) }
-        if s.scene==6 { return }
+        if s.scene==7 && x>=652 && x<848 {
+            if x<744 { jump_evo(mut s) }
+            else { s.evo.memory= !s.evo.memory }
+        }
+        if s.scene>=6 { return }
         if x>=752 && x<848 {
             let data=std.json.encode<plasma.Preset>(s.w.p)
             s.notice=try { std.sys.Fs.write_atomic(s.file,data)?; "Exported to ${s.file}" }
@@ -30,6 +34,7 @@ priv fn control(mut s:Session,x:u64,y:u64,has_gpu:bool) needs { std.sys.Fs } {
         if x>=140 && x<220 { s.paused=true; s.once=true }
         if x>=230 && x<328 { reset(mut s) }
     }
+    if s.scene==7 { evo_control(mut s,x,y); return }
     if s.scene==6 { life_control(mut s,x,y); return }
     if x<890 || x>1144 { return }
     let k=s.w.p.k
@@ -77,6 +82,7 @@ priv fn control(mut s:Session,x:u64,y:u64,has_gpu:bool) needs { std.sys.Fs } {
 
 priv fn app() needs { Mac,gpu.Driver,std.sys.Host,std.tasks.Tasks } fails { std.sys.IoError } {
     if std.sys.Env.arg(0) is .Some("census") { census_run()?; return }
+    if std.sys.Env.arg(0) is .Some("evo-film") { evo_film()?; return }
     let boot=std.sys.Clock.now()
     let pool=Mac.pool()
     defer Mac.drain(pool)
@@ -106,6 +112,9 @@ priv fn app() needs { Mac,gpu.Driver,std.sys.Host,std.tasks.Tasks } fails { std.
     let frames=0u64
     let action=std.sys.Env.arg(0) ?? ""
     let testmode=action=="profile"
+    let evo_test=action=="evo-profile"
+    if action=="evolution" || evo_test { begin_evo(mut s,709,true) }
+    if evo_test { jump_evo(mut s) }
     let paced=action=="paced"
     let stress=action=="tide" || paced
     let garden_test=action=="life"
@@ -133,7 +142,7 @@ priv fn app() needs { Mac,gpu.Driver,std.sys.Host,std.tasks.Tasks } fails { std.
         loop {
             let .Some(e)=Mac.event(app,18446744073709551615u64,Mac.past(Mac.date_class()),ns("kCFRunLoopDefaultMode"),true) else { break }
             let kind=Mac.kind(e)
-            if (stress || garden_test || testmode) && (kind==1 || kind==6 || kind==22 || kind==10) {
+            if (stress || garden_test || testmode || evo_test) && (kind==1 || kind==6 || kind==22 || kind==10) {
                 if kind==10 && Mac.key(e)==12 { Mac.drain(inner); return }
                 continue
             }
@@ -167,7 +176,7 @@ priv fn app() needs { Mac,gpu.Driver,std.sys.Host,std.tasks.Tasks } fails { std.
                 } else { Mac.send(app,e) }
             } else { Mac.send(app,e) }
         }
-        if !s.pen.down && !s.pen.dab && !stress && !garden_test && !testmode {
+        if !s.pen.down && !s.pen.dab && !stress && !garden_test && !testmode && !evo_test {
             let pt=Mac.mouse(win)
             let x=pt.x.to_f32()-20.0
             let y=696.0-pt.y.to_f32()
@@ -184,14 +193,21 @@ priv fn app() needs { Mac,gpu.Driver,std.sys.Host,std.tasks.Tasks } fails { std.
         }
         if !s.paused || s.once || dirty {
             if s.pen.dab || (s.pen.down && s.pen.tool!=7) {
-                if s.scene==6 && s.pen.tool==6 { garden(mut s.eco,mut s.w.a,s.pen) }
+                if s.scene==7 {
+                    if s.pen.tool==6 { evo_paint(mut s) }
+                    else { brush(mut s.evo.pos,1,mut s.pen) }
+                } else if s.scene==6 && s.pen.tool==6 { garden(mut s.eco,mut s.w.a,s.pen) }
                 else { brush(mut s.w.a,s.w.p.k,mut s.pen) }
                 s.pen.dab=false
                 s.pen.dx=0.0
                 s.pen.dy=0.0
             }
             if !s.paused || s.once {
-                if s.scene==6 {
+                if s.scene==7 {
+                    let before=std.sys.Clock.now()
+                    evo_step(mut s)
+                    s.w.force_ns=std.sys.Clock.now()-before
+                } else if s.scene==6 {
                     let before=std.sys.Clock.now()
                     life_step(mut s.eco,mut s.w.a,s.w.tick)
                     s.w.force_ns=std.sys.Clock.now()-before
@@ -200,7 +216,8 @@ priv fn app() needs { Mac,gpu.Driver,std.sys.Host,std.tasks.Tasks } fails { std.
                 s.once=false
             }
             let draw=std.sys.Clock.now()
-            if s.scene==6 { life_pixels(mut s.pixels,s.w.a,s.eco,s.pen) }
+            if s.scene==7 { evo_pixels(mut s.pixels,s.evo,s.pen,s.focus) }
+            else if s.scene==6 { life_pixels(mut s.pixels,s.w.a,s.eco,s.pen) }
             else { paint_field(mut s.pixels,s.w.a,s.w.p.k,s.pen) }
             present(viewer,win,mut s,false)
             let end=std.sys.Clock.now()
@@ -218,6 +235,22 @@ priv fn app() needs { Mac,gpu.Driver,std.sys.Host,std.tasks.Tasks } fails { std.
                 frames=0
             }
             dirty=false
+            if evo_test {
+                assert s.evo.n>0
+                if s.w.tick>6060 {
+                    let duration=end-now
+                    times.push(duration)
+                    sum+=duration
+                    raw.push_str("${s.evo.n},${s.w.tick},0,${s.w.force_ns},${s.draw_ns},$duration,7\n")
+                }
+                if s.w.tick==6360 {
+                    times.sort()
+                    std.sys.Stdio.eprintln("Mean ${sum/300} ns, p95 ${times[284]} ns, p99 ${times[296]} ns")
+                    std.sys.Fs.write_atomic("results/evolution/frames.csv",raw.view_of())?
+                    present(viewer,win,mut s,true)
+                    quit=true
+                }
+            }
             if garden_test {
                 if s.w.tick==360 { present(viewer,win,mut s,true) }
                 if s.w.tick%60==0 {
@@ -270,7 +303,7 @@ priv fn app() needs { Mac,gpu.Driver,std.sys.Host,std.tasks.Tasks } fails { std.
             }
         }
         Mac.drain(inner)
-        if !testmode && !garden_test && (!stress || paced) {
+        if !testmode && !garden_test && !evo_test && (!stress || paced) {
             deadline+=16666667
             let finish=std.sys.Clock.now()
             if finish<deadline { std.sys.Clock.sleep(std.time.nanos(deadline-finish)) }

@@ -1,0 +1,153 @@
+namespace evolution
+
+priv fn assay(source:Arena,seed:u64,blind:bool) -> f64 {
+    if source.n==0 { return 0.0 }
+    let a=create(seed+31009,256,256)
+    a.blind=blind
+    a.fertile=false
+    for i in 0u64..256 {
+        let j=(random(mut a)*source.n.to_f32()).to_u64()%source.n
+        for k in 0u64..192 { a.genes[192*i+k]=source.genes[192*j+k] }
+    }
+    for t in 0u64..200 { step(mut a) }
+    let sum=0.0f64
+    for i in 0..a.n { sum+=a.fuel[i].to_f64() }
+    sum/256.0
+}
+
+pub fn experiment() needs { std.sys.Host } fails { std.sys.IoError } {
+    let seeds:[u64;5]=[709,911,1201,1597,2027]
+    let log=std.text.Builder.new()
+    let trials=std.text.Builder.new()
+    log.push_str("seed,inherit,tick,population,founder_lines,deepest,births,deaths,mutations,food,taken,given,distance,actions\n")
+    trials.push_str("seed,inherit,population,founder_energy,descendant_energy,silenced_energy\n")
+    for seed in seeds {
+        for mode in 0u64..2 {
+            let a=create(seed,512,2048)
+            a.inherit=mode==0
+            let initial=assay(a,seed,false)
+            for t in 0u64..6001 {
+                if t%300==0 {
+                    assert 512+a.births==a.n+a.deaths
+                    log.push_str("$seed,${a.inherit},$t,${a.n},${diversity(a)},${a.deepest},${a.births},${a.deaths},${a.mutations},${a.harvest},${a.taken},${a.given},${a.travel},${a.actions}\n")
+                }
+                if t<6000 { step(mut a) }
+            }
+            let full=assay(a,seed,false)
+            let silent=assay(a,seed,true)
+            trials.push_str("$seed,${a.inherit},${a.n},$initial,$full,$silent\n")
+        }
+    }
+    std.sys.Fs.write_atomic("results/evolution/lineages.csv",log.view_of())?
+    std.sys.Fs.write_atomic("results/evolution/assays.csv",trials.view_of())?
+}
+
+pub fn performance() needs { std.sys.Host } fails { std.sys.IoError } {
+    let sizes:[u64;3]=[512,2048,8192]
+    let raw=std.text.Builder.new()
+    let report=std.text.Builder.new()
+    raw.push_str("initial,tick,agents_before_step,ns\n")
+    report.push_str("initial,mean_agents,final,median_ns,p95_ns,p99_ns,agent_updates_per_second\n")
+    for n in sizes {
+        let a=create(709,n,n*2)
+        let samples:Vec<u64>=[]
+        let sum=0u64
+        let count=0u64
+        for t in 0u64..360 {
+            let pop=a.n
+            let start=std.sys.Clock.now()
+            step(mut a)
+            let d=std.sys.Clock.now()-start
+            if t>=60 {
+                samples.push(d)
+                count+=pop
+                sum+=d
+                raw.push_str("$n,${a.tick},$pop,$d\n")
+            }
+        }
+        samples.sort()
+        report.push_str("$n,${count.to_f64()/300.0},${a.n},${(samples[149]+samples[150])/2},${samples[284]},${samples[296]},${count.to_f64()*1000000000.0/sum.to_f64()}\n")
+    }
+    std.sys.Fs.write_atomic("results/evolution/ticks.csv",raw.view_of())?
+    std.sys.Fs.write_atomic("results/evolution/performance.csv",report.view_of())?
+}
+
+priv fn paths(a:Arena,condition:str) -> str {
+    if a.n==0 { return "${a.seed},${a.bands},$condition,0,0,0,0,0,0\n" }
+    let probe=create(a.seed+31009,256,256)
+    probe.bands=a.bands
+    probe.fertile=false
+    probe.mirror=condition=="mirror"
+    probe.memory=condition!="no_memory"
+    probe.blind=condition=="blind"
+    let dx=Vec.filled(257,0.0f32)
+    let dy=Vec.filled(257,0.0f32)
+    for i in 0u64..256 {
+        let j=(random(mut probe)*a.n.to_f32()).to_u64()%a.n
+        for k in 0u64..192 { probe.genes[192*i+k]=a.genes[192*j+k] }
+    }
+    for t in 0u64..200 {
+        step(mut probe)
+        for i in 0..probe.n {
+            dx[probe.id[i]]+=probe.pos[i*4+2]
+            dy[probe.id[i]]+=probe.pos[i*4+3]
+        }
+    }
+    let total=0.0f64
+    for i in 0..probe.n { total+=probe.fuel[i].to_f64() }
+    let dist=0.0f64
+    for j in 1u64..257 { dist+=(dx[j]*dx[j]+dy[j]*dy[j]).sqrt().to_f64() }
+    let speed=probe.travel/probe.actions.to_f64()
+    let direct=if probe.travel>0.0 { dist/probe.travel } else { 0.0f64 }
+    "${a.seed},${a.bands},$condition,${probe.n},${total/256.0},$speed,$direct,${probe.harvest},${probe.taken}\n"
+}
+
+pub fn movement() needs { std.sys.Host } fails { std.sys.IoError } {
+    let log=std.text.Builder.new()
+    log.push_str("seed,bands,condition,survivors,energy_per_start,speed,directness,food,taken\n")
+    let seeds:[u64;5]=[709,911,1201,1597,2027]
+    for seed in seeds {
+        for m in 0u64..2 {
+            let a=create(seed,512,2048)
+            a.bands=m==1
+            log.push_str(paths(a,"founders"))
+            for t in 0u64..6000 { step(mut a) }
+            log.push_str(paths(a,"evolved"))
+            log.push_str(paths(a,"blind"))
+            log.push_str(paths(a,"no_memory"))
+            log.push_str(paths(a,"mirror"))
+            let frozen=create(seed,512,2048)
+            frozen.bands=m==1
+            frozen.mutate=0
+            for t in 0u64..6000 { step(mut frozen) }
+            log.push_str(paths(frozen,"no_mutation"))
+        }
+    }
+    std.sys.Fs.write_atomic("results/evolution/movement.csv",log.view_of())?
+}
+
+// Branch each seed at tick 6000 without changing food placement or energy.
+// Keep reproduction active. Occupancy counts the three food columns per band.
+pub fn branches() needs { std.sys.Host } fails { std.sys.IoError } {
+    let raw=std.text.Builder.new()
+    raw.push_str("seed,mirror,tick,alive,in_band,founder_lines,births,deaths,food_since_branch\n")
+    let seeds:[u64;5]=[709,911,1201,1597,2027]
+    for seed in seeds {
+        for m in 0u64..2 {
+            let a=create(seed,512,2048)
+            a.bands=true
+            for t in 0u64..6000 { step(mut a) }
+            let baseline=a.harvest
+            a.mirror=m==1
+            for offset in 0u64..481 {
+                if offset%30==0 {
+                    let inside=0u64
+                    for i in 0..a.n { if a.pos[4*i].to_u64()/20%12<3 { inside+=1 } }
+                    raw.push_str("$seed,${a.mirror},${a.tick},${a.n},$inside,${diversity(a)},${a.births},${a.deaths},${a.harvest-baseline}\n")
+                }
+                if offset<480 { step(mut a) }
+            }
+        }
+    }
+    std.sys.Fs.write_atomic("results/evolution/branches.csv",raw.view_of())?
+}

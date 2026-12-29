@@ -13,6 +13,10 @@ priv fn color(i:u64) -> u32 {
 }
 
 priv struct Session {
+    evo:evolution.Arena
+    rate:u64 = 1
+    focus:u64 = 1
+    trace:Vec<u64>
     eco:Habitat
     pen:Brush = Brush {}
     w: plasma.World
@@ -30,11 +34,12 @@ priv struct Session {
 }
 
 priv fn session() -> Session {
-    Session { eco:habitat(),canvas:Vec.filled(1180*800,0u32), w:plasma.create(plasma.preset(0)),pixels:Vec.filled(828*552,0xff07080du32),
+    Session { evo:evolution.create(709,0,0),trace:Vec.filled(120,0u64),eco:habitat(),canvas:Vec.filled(1180*800,0u32), w:plasma.create(plasma.preset(0)),pixels:Vec.filled(828*552,0xff07080du32),
               history:Vec.filled(180,0u64) }
 }
 
 priv fn reset(mut s:Session) {
+    if s.scene==7 { let seed=s.evo.seed; let bands=s.evo.bands; begin_evo(mut s,seed,bands); return }
     if s.scene==6 { begin_life(mut s); return }
     s.pen=Brush {}
     s.notice="Drag to swirl    ·    Scroll to zoom    ·    Space pauses    ·    R replays"
@@ -97,19 +102,24 @@ priv fn paint(ctx:u64, s:Session) needs { Mac } {
     rect(ctx,0.0,0.0,1180.0,800.0,INK)
     rect(ctx,874.0,16.0,288.0,768.0,PANEL)
     text("Plasma",20.0,12.0,27.0,LIME)
-    button(ctx,406.0,15.0,176.0,"Life   /   Living reef",s.scene==6)
+    button(ctx,336.0,15.0,140.0,"Living reef",s.scene==6)
+    button(ctx,484.0,15.0,144.0,"Evolution",s.scene==7)
     text("Particle life    /    Blood",143.0,22.0,14.0,SOFT)
     text("${s.fps} FPS      Step ${s.w.tick}",655.0,21.0,15.0,WHITE)
     let scenes:[str;4]=["Orbitals","Coral chase","Prism reef","Crowd test"]
     for i in 0u64..4 { button(ctx,20.0+132.0*i.to_f64(),60.0,124.0,scenes[i],i==s.scene) }
-    if s.scene!=6 { button(ctx,652.0,60.0,92.0,"Import",false)
+    if s.scene==7 {
+        button(ctx,652.0,60.0,92.0,"+6k ticks",false)
+        button(ctx,752.0,60.0,96.0,"Memory",s.evo.memory)
+    }
+    if s.scene<6 { button(ctx,652.0,60.0,92.0,"Import",false)
     button(ctx,752.0,60.0,96.0,"Export",false) }
     button(ctx,20.0,710.0,110.0,if s.paused { "Play" } else { "Pause" },true)
     button(ctx,140.0,710.0,80.0,"Step",false)
     button(ctx,230.0,710.0,98.0,"Replay",false)
     palette(ctx,s)
     text("Grid  ${ms(s.w.grid_ns)} ms",20.0,752.0,14.0,0xbe8aff)
-    text("Forces  ${ms(s.w.force_ns)} ms",154.0,752.0,14.0,0x5af3c4)
+    text(if s.scene==7 { "Evolve  ${ms(s.w.force_ns)} ms" } else { "Forces  ${ms(s.w.force_ns)} ms" },154.0,752.0,14.0,0x5af3c4)
     text("Draw  ${ms(s.draw_ns)} ms",317.0,752.0,14.0,0xffd164)
     text(s.notice,20.0,775.0,12.0,SOFT)
     for i in 0u64..180 {
@@ -118,6 +128,7 @@ priv fn paint(ctx:u64, s:Session) needs { Mac } {
         rect(ctx,488.0+i.to_f64()*2.0,789.0-v,1.5,v,if h>33.33 { 0xff685f } else { LIME })
     }
     rect(ctx,488.0,756.0,360.0,1.0,SOFT)
+    if s.scene==7 { evo_panel(ctx,s); return }
     if s.scene==6 { life_panel(ctx,s); return }
     text("Interactions",890.0,29.0,19.0,WHITE)
     text("Row reacts to column",890.0,58.0,13.0,SOFT)
@@ -173,14 +184,14 @@ priv fn present(viewer:Obj,win:Obj,mut s:Session,capture:bool) needs { Mac } {
     Mac.blit(ctx,Rect { x:20.0,y:144.0,w:828.0,h:552.0 },image)
     Mac.free_img(image)
     Mac.free_ctx(buf)
-    if s.pen.down || s.pen.hover { ring(mut s.canvas,s.pen) }
+    if (s.pen.down || s.pen.hover) && !(s.scene==7 && s.pen.tool==6 && s.pen.ink==0) { ring(mut s.canvas,s.pen) }
     Mac.restore(cls)
     let snap=Mac.snapshot(ctx)
     let img=Mac.image(Mac.alloc(Mac.image_class()),snap,Point { x:1180.0,y:800.0 })
     if capture {
         let rep=Mac.rep(Mac.alloc(Mac.rep_class()),snap)
         let data=Mac.png(rep,4,Mac.dict(Mac.dict_class()))
-        assert Mac.write(data,ns(if s.scene==5 { "results/tide.png" } else if s.scene==6 { "results/life.png" } else { "results/preview.png" }),true)
+        assert Mac.write(data,ns(if s.scene==7 { "results/evolution/preview.png" } else if s.scene==5 { "results/tide.png" } else if s.scene==6 { "results/life.png" } else { "results/preview.png" }),true)
         Mac.release(rep)
     }
     Mac.free_img(snap)

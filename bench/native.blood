@@ -2,6 +2,7 @@ namespace study
 
 // Only this executable loads the isolated comparison libraries.
 priv extern service Native {
+    @indirect fn decide(addr:u64,w:[f32],x:[f32],mut out:[f32],n:u64);
     fn open(@ptr path: [u8], mode: i32) -> u64 = "dlopen";
     fn symbol(handle: u64, @ptr name: [u8]) -> u64 = "dlsym";
     @indirect fn bin(address: u64, a: [f32], nx: u64, ny: u64, mut off: [u32], mut ids: [u32]);
@@ -233,14 +234,17 @@ priv fn report(rows: [Record], base: str, file: str) needs { std.sys.Host } fail
 pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
     let action=std.sys.Env.arg(0) ?? ""
     if action=="" { desktop.main()?; return }
+    if action=="branches" { evolution.branches()?; return }
+    if action=="evolve" { evolution.experiment()?; evolution.movement()?; evolution.branches()?; evolution.performance()?; return }
     if action=="matched-report" { matched_report()?; return }
     if action=="report" { dashboard(std.sys.Env.arg(1) ?? "blood")?; return }
     if action=="environment" { environment()?; return }
     if action=="cold" { cold()?; return }
     if action=="interpret" || action=="webgpu" { interpreted()?; return }
-    assert action=="bench" || action=="matched"
+    assert action=="bench" || action=="matched" || action=="brains"
     provide { std.Unsafe } {
         provide { Native,gpu.Driver,Local,Ranges, std.tasks.PoolTasks } {
+            if action=="brains" { compare_brains()?; return }
             if action=="matched" { matched()?; return }
             let cases = kernels()?
             let engine=gpu.open(500000)

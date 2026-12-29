@@ -47,3 +47,11 @@ A temporary Blood capture build also used play.blood and life.blood to record re
 ## Direct interaction and Living Reef
 
 play.blood handles brushes, the camera and density-dependent drawing. life.blood owns the separate ecological model, rendering, controls and census. desktop.blood dispatches native input and the profile modes. mac.blood and package.blood add direct AppKit cursor and scroll bindings. The existing parallel SIMD solver runs the 100k preset. The shorter radius limits neighbor work. Fixed-size particle slots preserve species assignment during painting. The reef instead tracks up to 3,000 individual organisms and reuses dead slots. Its sequential updates allow one hunter to consume a particular grazer once. Each food cell indexes one grazer per tick to keep lookup cost bounded. No new language, bridge or runtime dependency was added.
+
+## Evolution
+
+evolution.blood owns the simulation, genome inheritance and recurrent controller. evo_ui.blood handles the inspector, rendering, input and film capture through the existing native bindings. The product has no new language or runtime dependency. The previous shader remains optional for the particle scenes. Evolution runs on CPU. The demo uses a fixed-size arena to bound storage. Sensing reads one snapshot. Feeding, contact and division resolve in rotating slot order, so competition is order dependent. The grid assigns one possible contact per organism in its cell. Energy loss, finite lifespan, local food, available actions and the placement of offspring are designed constraints.
+
+bench/evolution.blood and bench/brain.blood run the experiments in Blood. bench/kernels/brain.c compiles as C17 and C++20, and bench/kernels/brain.rs compiles as Rust. These isolated dynamic libraries measure the same decision workload with other compilers. Calling a shared Blood numerical function from wrappers would defeat that comparison. Only the brains command requires Clang, Clang++ and rustc. The test harness loads them through the existing study executable. The desktop bundle excludes them.
+
+The optional evo-film command writes PNGs via AppKit. As with the other README animations, FFmpeg supplies the GIF encoder for results/evolution/mirror.gif. Blood provides the two simulation runs and the renderer. No GIF encoder ships with Plasma.

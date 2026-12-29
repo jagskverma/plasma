@@ -1,0 +1,286 @@
+namespace evolution
+
+// Each genome is eight rows of 24 weights. The last eight inputs feed the
+// previous activations back into the controller. There are no role labels.
+pub fn think(weights:[f32],input:[f32],mut output:[f32],n:u64) {
+    for i in 0..n {
+        for row in 0u64..8 {
+            let sum=0.0f32
+            for j in 0u64..24 { sum+=weights[192*i+24*row+j]*input[24*i+j] }
+            output[8*i+row]=sum/(1.0+sum.abs())
+        }
+    }
+}
+
+pub struct Arena {
+    n:u64
+    cap:u64
+    seed:u64
+    rng:u64
+    tick:u64 = 0
+    births:u64 = 0
+    deaths:u64 = 0
+    deepest:u64 = 0
+    mutations:u64 = 0
+    harvest:f64 = 0.0
+    taken:f64 = 0.0
+    given:f64 = 0.0
+    travel:f64 = 0.0
+    actions:u64 = 0
+    rain:u64 = 4
+    mutate:u64 = 4
+    inherit:bool = true
+    blind:bool = false
+    bands:bool = false
+    mirror:bool = false
+    memory:bool = true
+    fertile:bool = true
+    pos:Vec<f32>
+    fuel:Vec<f32>
+    age:Vec<u64>
+    root:Vec<u64>
+    gen:Vec<u64>
+    id:Vec<u64>
+    next_id:u64
+    genes:Vec<f32>
+    inputs:Vec<f32>
+    brain:Vec<f32>
+    food:Vec<f32>
+    scent:Vec<f32>
+    count:Vec<u64>
+    head:Vec<u64>
+    neighbor:Vec<u64>
+}
+
+priv fn random(mut a:Arena) -> f32 {
+    a.rng=(a.rng*48271)%2147483647
+    a.rng.to_f32()/2147483648.0
+}
+
+priv fn clip(x:f32,lo:f32,hi:f32) -> f32 {
+    if x<lo { lo } else if x>hi { hi } else { x }
+}
+
+priv fn wrap(x:f32,w:f32) -> f32 {
+    let v=if x<0.0 { x+w } else { x }
+    if v>=w { v-w } else { v }
+}
+
+priv fn fresh(mut a:Arena,i:u64) {
+    for j in 0u64..192 {
+        let weight=random(mut a)*2.0-1.0
+        a.genes[192*i+j]=weight
+    }
+}
+
+pub fn create(seed:u64,n:u64,cap:u64) -> Arena {
+    assert n<=cap && seed>0 && seed<2147483647
+    let a=Arena { n,cap,seed,rng:seed,next_id:n+1,pos:Vec.filled(4*cap,0.0f32),fuel:Vec.filled(cap,7.0f32),
+        age:Vec.filled(cap,0u64),root:Vec.filled(cap,0u64),gen:Vec.filled(cap,0u64),id:Vec.filled(cap,0u64),
+        genes:Vec.filled(cap*192,0.0f32),inputs:Vec.filled(cap*24,0.0f32),brain:Vec.filled(cap*8,0.0f32),
+        food:Vec.filled(2400,0.0f32),scent:Vec.filled(2400,0.0f32),count:Vec.filled(2400,0u64),
+        head:Vec.filled(2400,cap),neighbor:Vec.filled(cap,cap) }
+    for c in 0u64..2400 {
+        let amount=random(mut a)*2.0
+        a.food[c]=amount
+    }
+    for i in 0..n {
+        let x=random(mut a)*1199.99
+        let y=random(mut a)*799.99
+        a.pos[4*i]=x
+        a.pos[4*i+1]=y
+        a.id[i]=i+1
+        a.root[i]=i+1
+        fresh(mut a,i)
+    }
+    a
+}
+
+priv fn cell(x:f32,y:f32) -> u64 { x.to_u64()/20+60*(y.to_u64()/20) }
+
+priv fn sense(mut a:Arena) {
+    for c in 0u64..2400 {
+        let rain=0.0015*a.rain.to_f32()
+        if a.bands && c%12>=3 { a.food[c]=0.0 }
+        else { a.food[c]=clip(a.food[c]+(if a.bands { 4.0*rain } else { rain }),0.0,2.0) }
+        a.scent[c]*=0.955
+        a.count[c]=0
+        a.head[c]=a.cap
+    }
+    // Circular contact lists, one possible recipient per individual.
+    for i in 0..a.n {
+        let c=cell(a.pos[4*i],a.pos[4*i+1])
+        a.count[c]+=1
+        if a.head[c]==a.cap { a.neighbor[i]=i; a.head[c]=i }
+        else {
+            a.neighbor[i]=a.neighbor[a.head[c]]
+            a.neighbor[a.head[c]]=i
+        }
+    }
+    for i in 0..a.n {
+        let c=cell(a.pos[4*i],a.pos[4*i+1])
+        let x=c%60
+        let cells:[u64;5]=[c,c-x+(x+1)%60,c-x+(x+59)%60,(c+60)%2400,(c+2340)%2400]
+        let base=i*24
+        for j in 0u64..5 {
+            let q=cells[j]
+            a.inputs[base+j]=if a.blind { 0.0f32 } else { a.food[q]*0.5 }
+            a.inputs[base+5+j]=if a.blind { 0.0f32 } else { clip(a.count[q].to_f32()*0.33,0.0,1.0) }
+            if j>0 { a.inputs[base+9+j]=if a.blind { 0.0f32 } else { a.scent[q] } }
+        }
+        if a.mirror { a.inputs.swap(base+1,base+2) }
+        a.inputs[base+14]=a.fuel[i]/10.0
+        a.inputs[base+15]=1.0
+        for j in 0u64..8 { a.inputs[base+16+j]=if a.memory { a.brain[8*i+j] } else { 0.0f32 } }
+    }
+}
+
+priv fn birth(mut a:Arena,parent:u64) {
+    let i=a.n
+    a.n+=1
+    a.births+=1
+    a.age[i]=0
+    a.id[i]=a.next_id
+    a.next_id+=1
+    a.fuel[parent]=(a.fuel[parent]-0.5)*0.5
+    a.fuel[i]=a.fuel[parent]
+    let dx=random(mut a)*16.0-8.0
+    let dy=random(mut a)*16.0-8.0
+    a.pos[4*i]=wrap(a.pos[4*parent]+dx,1200.0)
+    a.pos[4*i+1]=wrap(a.pos[4*parent+1]+dy,800.0)
+    a.pos[4*i+2]=0.0
+    a.pos[4*i+3]=0.0
+    a.gen[i]=a.gen[parent]+1
+    a.root[i]=a.root[parent]
+    if a.gen[i]>a.deepest { a.deepest=a.gen[i] }
+    for j in 0u64..8 { a.brain[8*i+j]=0.0 }
+    if !a.inherit { fresh(mut a,i); return }
+    for j in 0u64..192 {
+        let w=a.genes[192*parent+j]
+        if random(mut a)<a.mutate.to_f32()*0.005 {
+            w=clip(w+random(mut a)*0.8-0.4,-3.0,3.0)
+            a.mutations+=1
+        }
+        a.genes[192*i+j]=w
+    }
+}
+
+priv fn compact(mut a:Arena) {
+    let i=0u64
+    while i<a.n {
+        if a.fuel[i]>0.0 { i+=1; continue }
+        a.n-=1
+        a.deaths+=1
+        let last=a.n
+        if i==last { break }
+        a.age[i]=a.age[last]; a.id[i]=a.id[last]; a.root[i]=a.root[last]
+        a.gen[i]=a.gen[last]; a.fuel[i]=a.fuel[last]
+        for j in 0u64..4 { a.pos[4*i+j]=a.pos[4*last+j] }
+        for j in 0u64..8 { a.brain[8*i+j]=a.brain[8*last+j] }
+        for j in 0u64..192 { a.genes[192*i+j]=a.genes[192*last+j] }
+    }
+}
+
+pub fn step(mut a:Arena) {
+    sense(mut a)
+    think(a.genes,a.inputs,mut a.brain,a.n)
+    let n=a.n
+    let start=if n==0 { 0u64 } else { a.tick%n }
+    for offset in 0..n {
+        let i=(offset+start)%n
+        if a.fuel[i]<=0.0 { continue }
+        let c=cell(a.pos[4*i],a.pos[4*i+1])
+        let b=i*8
+        let vx=a.pos[4*i+2]*0.76+a.brain[b]*0.9
+        let vy=a.pos[4*i+3]*0.76+a.brain[b+1]*0.9
+        let speed=(vx*vx+vy*vy).sqrt()
+        let bite=clip(a.brain[b+2]*0.18,0.0,a.food[c])
+        let raid=clip(a.brain[b+3],0.0,1.0)
+        let share=clip(a.brain[b+4],0.0,1.0)
+        let signal=a.brain[b+5]
+        let guard=clip(a.brain[b+7],0.0,1.0)
+        a.food[c]-=bite
+        a.scent[c]=clip(a.scent[c]+signal*0.12,-1.0,1.0)
+        a.fuel[i]+=bite
+        a.harvest+=bite.to_f64()
+        a.travel+=speed.to_f64()
+        a.actions+=1
+        let j=a.neighbor[i]
+        if j!=i && a.fuel[j]>0.0 {
+            let shield=clip(a.brain[8*j+7],0.0,1.0)
+            let take=clip(raid*0.32*(1.0-shield),0.0,a.fuel[j])
+            let give=clip(share*0.12,0.0,a.fuel[i])
+            a.fuel[i]+=take*0.75-give
+            a.fuel[j]+=give-take
+            a.taken+=take.to_f64()
+            a.given+=give.to_f64()
+        }
+        a.age[i]+=1
+        a.fuel[i]-=0.018+speed*0.004+raid*0.007+guard*0.005+signal.abs()*0.002
+        if a.age[i]>=950 { a.fuel[i]=0.0 }
+        a.pos[4*i]=wrap(a.pos[4*i]+vx,1200.0)
+        a.pos[4*i+1]=wrap(a.pos[4*i+1]+vy,800.0)
+        a.pos[4*i+2]=vx; a.pos[4*i+3]=vy
+        if a.fertile && a.n<a.cap && a.fuel[i]>=10.0 && a.brain[b+6]>0.0 { birth(mut a,i) }
+    }
+    compact(mut a)
+    a.tick+=1
+}
+pub fn diversity(a:Arena) -> u64 {
+    let seen=Vec.filled(a.next_id,false)
+    let total=0u64
+    for i in 0..a.n {
+        if !seen[a.root[i]] { total+=1; seen[a.root[i]]=true }
+    }
+    total
+}
+
+
+test "zero weights produce no actions even next to food" {
+    let a=create(11,2,16)
+    for j in 0..a.genes.len() { a.genes[j]=0.0 }
+    let start=a.pos.clone()
+    step(mut a)
+    assert a.pos==start && a.harvest==0.0 && a.births==0 && a.fuel[0]<7.0
+    a.genes[2*24+15]=1.0
+    a.genes[16+2]=1.0
+    step(mut a)
+    assert a.brain[2]==0.5 && a.brain[0]==0.0 && a.harvest>0.0
+    step(mut a)
+    assert a.brain[0]>0.0
+    a.memory=false
+    step(mut a)
+    assert a.brain[0]==0.0
+}
+
+test "clone inherits genes and identity but no recurrent state" {
+    let a=create(19,1,3)
+    a.mutate=0
+    a.fuel[0]=12.0
+    a.brain[0]=1.0
+    birth(mut a,0)
+    assert a.n==2 && a.fuel[0]+a.fuel[1]==11.5
+    assert a.root[0]==a.root[1] && a.id[0]!=a.id[1] && a.gen[1]==1 && a.brain[8]==0.0
+    for j in 0u64..192 { assert a.genes[j]==a.genes[192+j] }
+    a.fuel[0]=0.0
+    compact(mut a)
+    assert a.id[0]==2 && a.gen[0]==1 && a.n==1
+    a.fuel[0]=0.0
+    compact(mut a)
+    step(mut a)
+    assert a.n==0 && a.deaths==2 && a.births==1
+}
+
+test "seeded replay including mutation, bounds and accounting" {
+    let a=create(709,128,512)
+    let b=create(709,128,512)
+    for t in 0u64..600 {
+        step(mut a); step(mut b)
+        assert a.n<=512 && a.n+a.deaths==128+a.births
+        for i in 0..a.n {
+            assert a.pos[4*i]>=0.0 && a.pos[4*i]<1200.0 && a.pos[4*i+1]>=0.0 && a.pos[4*i+1]<800.0
+            assert a.fuel[i]>0.0 && a.fuel[i].is_finite()
+        }
+    }
+    assert a.births>0 && a.mutations>0 && a.pos==b.pos && a.genes==b.genes && a.fuel==b.fuel
+}

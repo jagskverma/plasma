@@ -9,7 +9,7 @@ A particle-life playground for **Apple Silicon**, written in **Blood**. Stir 100
 
 **100,000 particles at 59.99 frame submissions/s** on an Apple M5. The [paced run](#100k-interactive-performance) used Blood's CPU solver with a moving vortex. All 600 measured frames finished their work within 16.67 ms.
 
-[Quick start](#quick-start) · [Controls](#controls) · [Living reef](#living-reef) · [CPU benchmarks](#cpu-benchmarks) · [Implementation](#implementation) · [Full results](results/matched/REPORT.md)
+[Quick start](#quick-start) · [Evolution](#evolution) · [Controls](#controls) · [Living reef](#living-reef) · [CPU benchmarks](#cpu-benchmarks) · [Implementation](#implementation) · [Full results](results/matched/REPORT.md)
 
 <details>
 <summary>Watch Orbitals · 6,144 particles and four species</summary>
@@ -31,6 +31,36 @@ open build/Plasma.app
 ```
 
 The build includes the Metal shader. The app runs independently of the compiler and benchmark toolchains. The local bundle has no Developer ID signature or notarization. Run `./ship test` to check the build.
+
+## Evolution
+
+What happens if you reverse an organism's sense of direction? Both worlds below start at the same tick. On the **left**, the organisms keep their usual senses. On the **right**, only the left and right food readings are exchanged.
+
+![Two runs of seed 709. The population on the left tracks the food bands. The population on the right disperses.](results/evolution/mirror.gif)
+
+After eight simulated seconds, 318 organisms remained on the left and none on the right. In four more seeds the reversed population shrank relative to the control but survived. [See the experiments, controls and CPU benchmarks](results/evolution/REPORT.md).
+
+### Try the experiment
+
+1. Open **Evolution**, press Space to pause, then press R to start at tick zero. Leave seed 709 and **Food · Bands** selected.
+2. Click **+6k ticks**. Select **Inspect** and click a dot. The ring follows that individual. Watch its family, generation, energy and eight neural outputs. Colors repeat across families.
+3. Resume with Space. Repeat from R and switch on **Mirror food** before resuming. Try **Memory**, **Senses on/off** and the uniform food setting separately.
+4. Paint **Food**, **Drain** or **Signal**, or use the force brushes. The steps button cycles through 1, 4, 16 and 64 ticks per frame. Step always advances one tick. R resets interventions, mutation and regrowth for the current seed and habitat.
+
+Each of the 512 founders has 192 random weights. An eight-unit recurrent controller takes local food, neighbor counts, signal readings, energy, a bias and its eight prior outputs. It controls motion, feeding, energy transfers, signaling, division and defense. Offspring inherit weights with mutations. The model has energy costs, a lifespan and a 2,048-organism limit in the app. It assigns no roles or rewards for particular strategies. [Engine](evolution.blood) · [Inspector](evo_ui.blood) · [Screenshot](results/evolution/preview.png)
+
+### Run the studies
+
+After building the launcher and app, run these commands from the project root. They replace the corresponding CSVs and profile screenshot. The written report records the original measurements.
+
+```sh
+./build/Plasma evolution
+./ship evolve
+./ship brains
+./build/Plasma evo-profile
+```
+
+The first command starts the interactive mode. Quit with Q before timing. Only the controller comparison needs Clang, Clang++ and rustc. The entire simulation and benchmark harness run in Blood. See [implementation decisions](DECISIONS.md) for the isolated comparison kernels.
 
 ## Controls
 
