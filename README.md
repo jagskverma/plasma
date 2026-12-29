@@ -1,12 +1,24 @@
 # Plasma
 
-A particle-life playground for **Apple Silicon**, written in **Blood**. Change how one species reacts to another and watch thousands of particles form clusters, chase each other, or scatter.
+A particle-life playground for **Apple Silicon**, written in **Blood**. Stir 100,000 particles with a brush, or paint food into a reef and watch two populations respond.
+
+| [100k tide](results/tide.png) | [Living reef](results/life.png) |
+|:---:|:---:|
+| ![A moving vortex gathers 100,000 particles into a ring before a push disperses them](results/tide.gif) | ![Mint grazers and red hunters move through patches of green food](results/reef.gif) |
+| Vortex → Pull → Push · real time | 20 seconds of ecosystem activity · 4× speed |
+
+**100,000 particles at 59.99 frame submissions/s** on an Apple M5. The [paced run](#100k-interactive-performance) used Blood's CPU solver with a moving vortex. All 600 measured frames finished their work within 16.67 ms.
+
+[Quick start](#quick-start) · [Controls](#controls) · [Living reef](#living-reef) · [CPU benchmarks](#cpu-benchmarks) · [Implementation](#implementation) · [Full results](results/matched/REPORT.md)
+
+<details>
+<summary>Watch Orbitals · 6,144 particles and four species</summary>
 
 ![Orbitals simulation with red, blue, gold and green particles gathering into moving clusters](results/orbitals.gif)
 
-*Orbitals · 6,144 particles · four species · seed 7219.* Captured from the simulation at 20 frames per second. [100k tide](results/tide.png) · [Living reef](results/life.png)
+Seed 7219 · captured at 20 frames per second.
 
-[Quick start](#quick-start) · [Controls](#controls) · [CPU benchmarks](#cpu-benchmarks) · [Implementation](#implementation) · [Full results](results/matched/REPORT.md)
+</details>
 
 ## Quick start
 
@@ -32,7 +44,15 @@ Select **Life / Living reef** to switch to a separate ecosystem with room for 3,
 
 Grazers eat renewable food. Hunters digest each catch before hunting again. Both species spend energy, age, reproduce and pass on speed with adjustable mutation. Faster organisms use more energy. Press **R** to restart the seeded reef. Particle recipe import and export apply only to the physics scenes.
 
-In a [five-minute simulation](results/ecology.csv) at default regrowth, 518 grazers and 6 hunters remained. With regrowth disabled both species died out. These outcomes depend on the seed and interventions.
+**What evolves?** Offspring inherit a speed limit that can mutate. The [Blood model](life.blood) fixes each organism's feeding strategy. Grazers follow food gradients and hunters pursue nearby grazers. Only the speed trait varies within each lineage.
+
+Each [five-minute run](results/ecology.csv) started with 520 grazers and 20 hunters using seed 709. Only food regrowth changed. These counts are snapshots at tick 18,000. Other seeds and interventions can produce different outcomes.
+
+| Food regrowth | Grazers remaining | Hunters remaining | Births | Deaths |
+|---|---:|---:|---:|---:|
+| Off · 0 | 0 | 0 | 6 | 546 |
+| Default · 3 | 518 | 6 | 4,115 | 4,131 |
+| High · 6 | 1,178 | 17 | 9,359 | 8,704 |
 
 ### Particle rules and playback
 
@@ -58,10 +78,10 @@ The graph shows frame work against a 16.7 ms budget. The three timings cover gri
 
 On an Apple M5, **100k tide** sustained **59.99 frame submissions per second** with a moving vortex. The Blood parallel SIMD solver uses a radius of 6 and the renderer draws one pixel per particle at normal zoom. Larger radii, denser clusters and other solvers can cost more.
 
-| Run | Mean work | p95 | p99 | Submissions/s over elapsed time |
-|---|---:|---:|---:|---:|
-| [60 Hz pacing](results/paced-frames.csv) | 6.15 ms | 7.17 ms | 7.48 ms | [59.99](results/paced-clock.csv) |
-| [Uncapped](results/tide-frames.csv) | 5.65 ms | 6.15 ms | 6.50 ms | [176.42](results/tide-clock.csv) |
+| Run | Mean work | p95 | p99 | Slowest frame | Submissions/s over elapsed time |
+|---|---:|---:|---:|---:|---:|
+| [60 Hz pacing](results/paced-frames.csv) | 6.15 ms | 7.17 ms | 7.48 ms | 10.71 ms | [59.99](results/paced-clock.csv) |
+| [Uncapped](results/tide-frames.csv) | 5.65 ms | 6.15 ms | 6.50 ms | 8.61 ms | [176.42](results/tide-clock.csv) |
 
 Each run includes 60 warmup frames and 600 measured frames. Work includes brush simulation, physics, drawing and AppKit submission. Physical scanout and pointer latency are unmeasured. See [the protocol](BENCHMARK.md) to repeat these runs.
 
