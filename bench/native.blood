@@ -237,6 +237,7 @@ pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
     if action=="" { desktop.main()?; return }
     if action=="branches" { evolution.branches()?; return }
     if action=="evolve" { evolution.experiment()?; evolution.movement()?; evolution.branches()?; evolution.performance()?; return }
+    if action=="neural-charts" { neural_charts()?; return }
     if action=="matched-report" { matched_report()?; return }
     if action=="report" { dashboard(std.sys.Env.arg(1) ?? "blood")?; return }
     if action=="environment" { environment()?; return }
@@ -245,7 +246,7 @@ pub fn main() needs { std.sys.Host } fails { std.sys.IoError } {
     assert action=="topology" || action=="bench" || action=="matched" || action=="brains"
     provide { std.Unsafe } {
         provide { Native,gpu.Driver,Local,Ranges, std.tasks.PoolTasks } {
-            if action=="topology" { topology_compare()?; evolution.topology_trials()?; return }
+            if action=="topology" { topology_compare()?; evolution.topology_trials()?; neural_charts()?; return }
             if action=="brains" { compare_brains()?; return }
             if action=="matched" { matched()?; return }
             let cases = kernels()?

@@ -1,6 +1,6 @@
 # Plasma
 
-A particle-life playground for **Apple Silicon**, written in **Blood**. Stir 100,000 particles with a brush, or paint food into a reef and watch two populations respond.
+A particle-life playground for **Apple Silicon**, written in **Blood**. Stir 100,000 particles with a brush, paint food into a reef, or follow a family as its neural network changes across generations.
 
 | [100k tide](results/tide.png) | [Living reef](results/life.png) |
 |:---:|:---:|
@@ -9,7 +9,7 @@ A particle-life playground for **Apple Silicon**, written in **Blood**. Stir 100
 
 **100,000 particles at 59.99 frame submissions/s** on an Apple M5. The [paced run](#100k-interactive-performance) used Blood's CPU solver with a moving vortex. All 600 measured frames finished their work within 16.67 ms.
 
-[Quick start](#quick-start) · [Evolution](#evolution) · [Controls](#controls) · [Living reef](#living-reef) · [CPU benchmarks](#cpu-benchmarks) · [Implementation](#implementation) · [Full results](results/matched/REPORT.md)
+[Quick start](#quick-start) · [Evolution](#evolution) · [Neural benchmarks](#neural-benchmarks) · [Controls](#controls) · [Particle benchmarks](#cpu-benchmarks) · [Implementation](#implementation)
 
 <details>
 <summary>Watch Orbitals · 6,144 particles and four species</summary>
@@ -36,23 +36,27 @@ The build includes the Metal shader. The app runs independently of the compiler 
 
 ### Evolve the wiring
 
-Choose **Evolve wiring**, pause with Space, press R and click **+6k ticks**. Every founder starts with zero hidden neurons. Offspring can add or lose neurons, redirect a connection, silence it or restore it. Eight action outputs stay fixed so every brain controls the same body.
+Every founder starts with zero hidden neurons. Offspring can add or lose neurons, redirect a connection, silence it or restore it. Eight action outputs stay fixed so every brain controls the same body.
 
-![A selected organism and its inherited neural connections](results/topology/preview.png)
+![Family 315 over 6,000 ticks. The inspector follows successive descendants as their neural wiring grows from zero to six hidden neurons.](results/topology/wiring.gif)
+
+*Seed 1201 · 50 ticks per frame.* The ring follows one family. Each change of ID marks a new descendant. We traced a generation-15 survivor with six hidden neurons back to founder 315, then replayed its lineage. This example shows one of the largest networks in the run. [Full inspector](results/topology/preview.png)
+
+Choose **Evolve wiring**, pause with Space, press R and click **+6k ticks**.
 
 Click an organism to inspect it. Click the wiring diagram to find a living individual with the most hidden neurons. The left column shows 16 sensor, energy and bias inputs followed by eight recurrent inputs. Lime squares are hidden neurons. Mint and coral connections have positive and negative weights. The diagram omits the 192 direct weights. Switch to **Fixed brain** to run the original weight-only experiment.
 
 After 6,000 ticks across five seeds, 1,460 of 1,590 survivors carried hidden neurons. The extra wiring did not consistently improve performance in fresh habitats. [Selection results and timings against C, C++ and Rust](results/topology/REPORT.md).
 
-Run the new study from the checkout after building the launcher and app. The comparison libraries require Clang, Clang++ and rustc. Set RUSTC if necessary.
-
-```sh
-./ship topology
-./build/Plasma wiring-profile
-./build/Plasma wiring
-```
-
 ### Fixed brain
+
+In **Fixed brain**, the network keeps the same shape while its weights evolve. Watch the population concentrate along the green food bands. The bars show the selected organism's eight neural outputs.
+
+![A field of 512 random founders develops into a population concentrated along food bands. The inspector shows changing action outputs.](results/evolution/fixed.gif)
+
+*Seed 709 · 6,000 ticks · 50 ticks per frame.* The inspector switches individuals as organisms die. [Full inspector](results/evolution/preview.png)
+
+### Reverse the food readings
 
 What happens if you reverse an organism's sense of direction? Both worlds below start at the same tick. On the **left**, the organisms keep their usual senses. On the **right**, only the left and right food readings are exchanged.
 
@@ -69,18 +73,31 @@ After eight simulated seconds, 318 organisms remained on the left and none on th
 
 Each of the 512 founders has 192 random weights. An eight-unit recurrent controller takes local food, neighbor counts, signal readings, energy, a bias and its eight prior outputs. It controls motion, feeding, energy transfers, signaling, division and defense. Offspring inherit weights with mutations. The model has energy costs, a lifespan and a 2,048-organism limit in the app. It assigns no roles or rewards for particular strategies. [Engine](evolution.blood) · [Inspector](evo_ui.blood) · [Screenshot](results/evolution/preview.png)
 
+## Neural benchmarks
+
+At **8,192 controllers**, SIMD made Blood **4.42× faster** on fixed networks and **2.25× faster** on a mixture of zero to eight hidden neurons. C, C++ and Rust remained faster on both optimized workloads. Each language received the same inputs. C and C++ compiled the same source.
+
+![Median time in microseconds for 8,192 controllers. Mixed-network SIMD took 244.71 in Blood, 175.21 in C, 171.70 in C++ and 204.47 in Rust.](results/topology/controllers.svg)
+
+The **full simulation** also handles sensing, movement, energy, births and deaths. Across five seeds the median speedup was **1.96×** with fixed networks and **1.60×** with evolving wiring. Scalar and SIMD runs matched at every 250-tick checkpoint.
+
+![Blood SIMD speedup by seed. Fixed networks ran 1.93–1.98 times as fast and evolving networks ran 1.53–1.74 times as fast.](results/topology/simulation.svg)
+
+[All sizes and p95](results/topology/kernels.csv) · [Full simulation timings](results/topology/timing.csv) · [Optimization history](results/topology/REPORT.md) · [Protocol](BENCHMARK.md)
+
 ### Run the studies
 
-After building the launcher and app, run these commands from the project root. They replace the corresponding CSVs and profile screenshot. The written report records the original measurements.
+After building the launcher and app, run these commands from the project root. They replace the corresponding CSVs, charts and profile screenshots. The written reports record the original measurements.
 
 ```sh
-./build/Plasma evolution
 ./ship evolve
 ./ship brains
+./ship topology
 ./build/Plasma evo-profile
+./build/Plasma wiring-profile
 ```
 
-The first command starts the interactive mode. Quit with Q before timing. Only the controller comparison needs Clang, Clang++ and rustc. The entire simulation and benchmark harness run in Blood. See [implementation decisions](DECISIONS.md) for the isolated comparison kernels.
+Use `./build/Plasma evolution` or `./build/Plasma wiring` to start an interactive run. Quit with Q before timing. The two controller comparisons require Clang, Clang++ and rustc. Set `RUSTC` if necessary. After building the study, `./build/ev neural-charts` regenerates both charts from saved CSVs. The simulation, benchmark harness and [chart generator](bench/neural_charts.blood) run in Blood. See [implementation decisions](DECISIONS.md) for the isolated comparison kernels.
 
 ## Controls
 

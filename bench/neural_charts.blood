@@ -1,0 +1,86 @@
+namespace study
+
+priv fn neural_rows(file:str,columns:u64,count:u64) -> Vec<Vec<str>> needs { std.sys.Fs } {
+    let lines=std.text.split(std.sys.Fs.read_text("results/topology/$file.csv") ?? "","\n")
+    let rows:Vec<Vec<str>>=[]
+    for i in 1..lines.len() {
+        if lines[i]=="" { continue }
+        let row=std.text.split(lines[i],",")
+        assert row.len()==columns
+        rows.push(row.clone())
+    }
+    assert rows.len()==count
+    rows
+}
+
+priv fn neural_charts() needs { std.sys.Fs } fails { std.sys.IoError } {
+    let labels:[str;4]=["Blood","C","C++","Rust"]
+    let colors:[str;4]=["#60e6c1","#93afff","#d3adff","#ffab76"]
+    let header="<svg xmlns='http://www.w3.org/2000/svg' width='1040' font-family='Helvetica Neue, Arial, sans-serif' font-size='21' fill='#eef2fc'"
+    let rows=neural_rows("kernels",8,48)
+    let times=Vec.filled(16,0.0f64)
+    let max_time=0.0f64
+    for f in rows {
+        if f[0]!="8192" { continue }
+        for i in 0u64..4 {
+            if f[3]!=lang(i) { continue }
+            let idx=num(f[1]).to_u64()*8+num(f[2]).to_u64()*4+i
+            assert times[idx]==0.0
+            times[idx]=num(f[4])/1000.0
+            if times[idx]>max_time { max_time=times[idx] }
+        }
+    }
+    let chart=std.text.Builder.new()
+    chart.push_str("$header height='472' viewBox='0 0 1040 472'><rect width='1040' height='472' fill='#10141e'/><text x='32' y='48' font-size='30' font-weight='bold'>Controller time · 8,192 agents</text><text x='32' y='83' fill='#bac6da'>Apple M5   /   Median microseconds per batch   /   Lower is faster</text>")
+    let titles:[str;2]=["Fixed network","Mixed networks · 0–8 hidden units"]
+    for h in 0u64..2 {
+        let x=32+h*509
+        chart.push_str("<text x='$x' y='140' font-size='23' font-weight='bold'>${titles[h]}</text>")
+        for i in 0u64..4 {
+            let y=190+60*i
+            chart.push_str("<text x='$x' y='${y+8}'>${labels[i]}</text>")
+            for v in 0u64..2 {
+                let val=times[8*h+4*v+i]
+                assert val>0.0
+                let w=(val*285.0/max_time).to_u64()
+                let tint=if v==0 { "#697991" } else { colors[i].clone() }
+                let line=y+v*22
+                let ink=if v==0 { "#bac6da" } else { "#eef2fc" }
+                chart.push_str("<rect x='${x+77}' y='${line-14}' width='$w' height='13' rx='2' fill='$tint'/><text x='${x+457}' y='$line' font-size='19' text-anchor='end' fill='$ink'>${decimal(val,2)}</text>")
+            }
+        }
+    }
+    chart.push_str("<text x='32' y='446' fill='#bac6da'>Gray bars show scalar time. Colored bars show SIMD time. Both panels use the same scale.</text></svg>")
+    std.sys.Fs.write_atomic("results/topology/controllers.svg",chart.view_of())?
+
+    let trials=neural_rows("trials",10,10)
+    let plot=std.text.Builder.new()
+    plot.push_str("$header height='430' viewBox='0 0 1040 430'><rect width='1040' height='430' fill='#10141e'/><text x='32' y='48' font-size='30' font-weight='bold'>Full simulation speedup · Blood SIMD</text><text x='32' y='83' fill='#bac6da'>Scalar time ÷ SIMD time over 6,000 ticks   /   Higher is faster   /   Drawing excluded</text>")
+    let seeds:[str;5]=["709","911","1201","1597","2027"]
+    let ratios=Vec.filled(10,0.0f64)
+    let peak=1.0f64
+    for f in trials {
+        for j in 0u64..5 {
+            if f[0]!=seeds[j] { continue }
+            let idx=2*j+num(f[1]).to_u64()
+            assert ratios[idx]==0.0
+            ratios[idx]=num(f[9])
+            if ratios[idx]>peak { peak=ratios[idx] }
+        }
+    }
+    let scale=610.0/peak
+    let tie=138+scale.to_u64()
+    plot.push_str("<text x='32' y='132' fill='#bac6da'>Seed</text><text x='$tie' y='132' text-anchor='middle' fill='#bac6da'>1×</text><text x='872' y='132' text-anchor='end' fill='#60e6c1'>Fixed</text><text x='1004' y='132' text-anchor='end' fill='#d3adff'>Evolving</text>")
+    for j in 0u64..5 {
+        let y=172+54*j
+        plot.push_str("<text x='32' y='${y+7}'>${seeds[j]}</text>")
+        for h in 0u64..2 {
+            let r=ratios[2*j+h]
+            assert r>0.0
+            let tint=colors[h*2]
+            plot.push_str("<rect x='138' y='${y+15*h-13}' width='${(scale*r).to_u64()}' height='11' rx='2' fill='$tint'/><text x='${872+132*h}' y='${y+7}' text-anchor='end' fill='$tint'>${decimal(r,2)}×</text>")
+        }
+    }
+    plot.push_str("<path d='M$tie 144 V407' stroke='#ffffff' stroke-dasharray='3 3'/></svg>")
+    std.sys.Fs.write_atomic("results/topology/simulation.svg",plot.view_of())?
+}
