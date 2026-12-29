@@ -59,6 +59,7 @@ priv fn matched_report() needs { std.sys.Host } fails { std.sys.IoError } {
     report.push_str("The evolving row uses 24 successive 16-step blocks. Other rows use repeated snapshots. C and C++ compile the same source. Threads share a scheduler and fixed 64-particle chunks. All times include applicable grid and packing work.\n\n")
     let table:Vec<Vec<str>>=[]
     for i in 1u64..lines.len()-1 { table.push(std.text.split(lines[i],",")) }
+    figures(table)?
     let last=""
     for spec in specs {
         let title="${spec.scene} · ${spec.n} particles"

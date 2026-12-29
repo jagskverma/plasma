@@ -1,0 +1,68 @@
+namespace study
+
+// The same rows feed the Markdown tables and the README figures.
+priv fn figure_row(table:[Vec<str>],scene:str,stage:str,candidate:str,base:str) -> Vec<str> {
+    for f in table {
+        if f[0]==scene && f[1]=="10000" && f[2]==stage && f[4]==candidate && f[10]==base {
+            return f.clone()
+        }
+    }
+    assert false
+    []
+}
+
+priv fn figures(table:[Vec<str>]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let names:[str;4]=["Blood","C","C++","Rust"]
+    let colors:[str;4]=["#60e6c1","#93afff","#d3adff","#ffab76"]
+    let header="<svg xmlns='http://www.w3.org/2000/svg' width='1040' font-family='Helvetica Neue, Arial, sans-serif' font-size='21' fill='#eef2fc'"
+    let stages:[str;4]=["grid","merged","simd","wide"]
+    let titles:[str;4]=["Scalar grid","Merged rows","SIMD · 1 worker","SIMD · 8 workers"]
+    let bars=std.text.Builder.new()
+    bars.push_str("$header height='570' viewBox='0 0 1040 570'><rect width='1040' height='570' fill='#10141e'/><text x='32' y='48' font-size='30' font-weight='bold'>Time per step · 10,000 particles</text><text x='32' y='82' fill='#bac6da'>Median milliseconds · lower is faster · each panel starts at zero and scales independently</text>")
+    for j in 0u64..4 {
+        let x=32+(j%2)*510
+        let y=136+(j/2)*230
+        bars.push_str("<text x='$x' y='$y' font-weight='bold'>${titles[j]}</text>")
+        let times=Vec.filled(4,0.0f64)
+        let peak=0.0f64
+        for i in 0u64..4 {
+            let row=figure_row(table,"area",stages[j],lang(i),"blood")
+            times[i]=num(row[5])/1000000.0
+            if times[i]>peak { peak=times[i] }
+        }
+        for i in 0u64..4 {
+            let line=y+41+i*39
+            let width=(times[i]/peak*288.0).to_u64()
+            bars.push_str("<text x='$x' y='$line'>${names[i]}</text><rect x='${x+80}' y='${line-16}' width='$width' height='17' rx='3' fill='${colors[i]}'/><text x='${x+452}' y='$line' text-anchor='end'>${decimal(times[i],3)}</text>")
+        }
+    }
+    bars.push_str("</svg>")
+    std.sys.Fs.write_atomic("results/matched/stages.svg",bars.view_of())?
+
+    let plot=std.text.Builder.new()
+    plot.push_str("$header height='344' viewBox='0 0 1040 344'><rect width='1040' height='344' fill='#10141e'/><text x='32' y='47' font-size='30' font-weight='bold'>Blood speedup · 384 evolving steps</text><text x='32' y='82' fill='#bac6da'>Baseline time ÷ Blood time · 8 workers with SIMD · values above 1× favor Blood</text>")
+    let low=0.98f64
+    let high=1.08f64
+    for i in 1u64..4 {
+        let row=figure_row(table,"evolving","wide","blood",lang(i))
+        if num(row[12])<low { low=num(row[12]) }
+        if num(row[13])>high { high=num(row[13]) }
+    }
+    let scale=600.0/(high-low)
+    for i in 0u64..3 {
+        let ticks:[f64;3]=[low,1.0,high]
+        let x=132+((ticks[i]-low)*scale).to_u64()
+        let stroke=if i==1 { "#eef2fc" } else { "#404b60" }
+        plot.push_str("<path stroke='$stroke' stroke-dasharray='5 4' d='M$x 108 V259'/><text x='$x' y='286' text-anchor='middle'>${decimal(ticks[i],3)}×</text>")
+    }
+    for i in 1u64..4 {
+        let row=figure_row(table,"evolving","wide","blood",lang(i))
+        let y=80+52*i
+        let a=132+((num(row[12])-low)*scale).to_u64()
+        let b=132+((num(row[13])-low)*scale).to_u64()
+        let x=132+((num(row[11])-low)*scale).to_u64()
+        plot.push_str("<text x='32' y='${y+7}'>${names[i]}</text><path stroke='${colors[i]}' stroke-width='4' d='M$a $y H$b M$a ${y-8} v16 M$b ${y-8} v16'/><circle cx='$x' cy='$y' r='9' fill='${colors[i]}' stroke='#10141e' stroke-width='2'/><text x='1006' y='${y+7}' text-anchor='end'>${decimal(num(row[11]),3)}×  [${decimal(num(row[12]),3)}, ${decimal(num(row[13]),3)}]</text>")
+    }
+    plot.push_str("<text x='32' y='325' fill='#bac6da'>Dots show paired medians. Lines show nominal 97.7% intervals across 24 blocks.</text></svg>")
+    std.sys.Fs.write_atomic("results/matched/evolving.svg",plot.view_of())?
+}

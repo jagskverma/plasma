@@ -1,33 +1,72 @@
 # Plasma
 
-A native macOS particle-life playground built in Blood. Change a directed force, replay exactly the same initial state, and compare CPU and Metal behavior.
+A particle-life playground for **Apple Silicon**, written in **Blood**. Change how one species reacts to another and watch thousands of particles form clusters, chase each other, or scatter.
 
-![Orbitals in the native app](results/preview.png)
+![Orbitals simulation with red, blue, gold and green particles gathering into moving clusters](results/orbitals.gif)
 
-## Launch
+*Orbitals · 6,144 particles · four species · seed 7219.* Captured from the simulation at 20 frames per second. [View the full app](results/preview.png)
 
-Open **build/Plasma.app**. It contains the native application and its Metal shader. It can run independently of the checkout, comparison libraries, compilers, Python and Node. The local bundle is for Apple Silicon and has no Developer ID signature or notarization.
+[Quick start](#quick-start) · [Controls](#controls) · [CPU benchmarks](#cpu-benchmarks) · [Implementation](#implementation) · [Full results](results/matched/REPORT.md)
 
-The default is **SIMD + parallel**. Click the solver name to cycle through reference, merged rows, parallel, Metal when available, SIMD and SIMD + parallel. Click the neighbor method to switch between spatial grid and all pairs. Dense all-pairs runs can make the UI unresponsive at high counts.
+## Quick start
 
-- Choose a scene. Space toggles pause, R replays, Q exits. Step pauses and advances one fixed tick. Each update represents 1/60 second. Playback slows under load.
-- Select a matrix cell and drag the strength bar. The row species responds to the column species. Negative values repel and positive values attract. The short-range core always repels. Coral chase demonstrates asymmetric rules.
-- Count, seed and spawn reset positions. Species and radius change live. Species are assigned by index modulo species count.
-- Export overwrites one JSON recipe at `~/Plasma-preset.json` for the app bundle, or `preset.json` in the working directory for the CLI. Import reads that file. Copy [crowd.json](crowd.json) there to try a saved stress case. The recipe excludes the current frame and backend. Edit it directly for exact counts, seeds and weights.
-- The live graph shows frame work against a 16.7 ms line. The three labels show grid construction, interaction plus integration, and drawing plus submission. The GPU time includes transfers and a completion wait.
+Use Blood 0.0.25 (store `e480e909`) and a recent macOS SDK with Metal math mode support. Run these commands from the repository root.
 
-## Build and verify
+```sh
+blood build ship.main --release -o ship
+./ship app
+open build/Plasma.app
+```
 
-Tested on Apple M5, macOS 27.2.1 and Blood 0.0.25 store e480e909. Use an up-to-date Apple SDK with Metal math mode support and that Blood toolchain on PATH. Run in the plasma directory. Blood is pre-alpha and newer versions may change its ABI.
+The build includes the Metal shader. The app runs independently of the compiler and benchmark toolchains. The local bundle has no Developer ID signature or notarization. Run `./ship test` to check the build.
 
-    blood build ship.main --release -o ship
-    ./ship app
-    ./build/Plasma
-    ./ship test
+## Controls
 
-Alternatively build only the product with `blood build desktop.main --release -o Plasma` and run `./Plasma` beside force.metal. Use the explicit desktop entry for a standalone executable. The manifest entry study.main enables Blood's restricted indirect function calls for comparison libraries. With no arguments it opens the desktop app. The packaged desktop entry omits the benchmark dispatcher.
+Try **Coral chase**. Select a cell in the interaction matrix and drag the strength bar. The row species reacts to the column species. Reverse the two species to change the other direction independently. Positive values attract, negative values repel, and the short-range core always repels.
 
-[ship.blood](ship.blood) builds the executable, assembles the bundle and can package both archives with `./ship archive`. The prebuilt launcher in this workspace is `./build/ship`. The launcher resolves the compiler from BLOOD or PATH. Build and test do not require the comparison toolchains.
+| Action | Control |
+|---|---|
+| Pause or resume | Space |
+| Advance 1/60 second | Step |
+| Replay from the same seed | R |
+| Change species count or radius | Adjust live while running |
+| Reset positions | Change particle count, seed or spawn pattern |
+| Compare solvers | Click the solver name to cycle through CPU and Metal modes |
+| Switch neighbor search | Click Grid or All pairs. Start small with all pairs. |
+| Save or load a recipe | Export or Import |
+| Quit | Q |
+
+Export replaces `~/Plasma-preset.json` in the app or `preset.json` in the CLI working directory. A recipe saves initial conditions and rules. To try the crowded stress scene, copy [crowd.json](crowd.json) to the preset path and select Import.
+
+The graph shows frame work against a 16.7 ms budget. The three timings cover grid construction, physics and drawing. Metal timing includes transfers and a completion wait. Playback slows when a step exceeds the budget.
+
+## CPU benchmarks
+
+**Blood was slowest on the scalar grid and fastest by median time on both SIMD paths** in this 10,000-particle snapshot. Each panel compares identical work on an Apple M5. Grid construction, packing and thread coordination count toward the time. Rendering is excluded.
+
+![Median milliseconds per step for Blood, C, C++ and Rust. The scalar grid took 9.739, 8.463, 8.503 and 9.001 ms respectively. Eight-worker SIMD took 0.668, 0.701, 0.695 and 0.675 ms.](results/matched/stages.svg)
+
+### What changes as the scene evolves?
+
+Clusters form as the simulation runs, changing how many neighbors each particle visits. Over 384 steps with 10,000 particles, median time per step rose to **1.355 ms for Blood**, 1.415 ms for C, 1.435 ms for C++ and 1.392 ms for Rust.
+
+![Paired speedups for Blood in the evolving scene. Blood achieved 1.052× versus C, 1.044× versus C++ and 1.015× versus Rust. Only the Rust interval crosses 1.](results/matched/evolving.svg)
+
+The paired results favor Blood over C and C++ in this run. **The Rust interval includes a tie.** Each dot compares times within the same 16-step block, so it can differ from the ratio of the overall medians. The intervals describe variation on this machine.
+
+The [full study](results/matched/REPORT.md) covers 46 cases and 4,416 measurements. All four implementations use the same seeded input, float32 rules, worker pool and chunk size. C and C++ compile the same source. Each case runs all 24 language orderings after warmup.
+
+[Method](BENCHMARK.md) · [Environment](results/environment.txt) · [Validation](results/matched/checks.csv) · [Raw measurements](results/matched/raw.csv) · [All paired comparisons](results/matched/summary.csv)
+
+### Reproduce the comparison
+
+Install Clang, Clang++ and rustc on PATH or set `RUSTC` to the Rust compiler path. The Blood harness builds the comparison libraries. A fresh run replaces the matched results.
+
+```sh
+BLOOD_THREADS=8 ./ship matched
+```
+
+Run `./build/fair matched-report` to validate the saved measurements and regenerate the tables and both [SVG charts](bench/figures.blood) without timing again.
 
 ## Implementation
 
@@ -35,22 +74,12 @@ Alternatively build only the product with `blood build desktop.main --release -o
 - [fast.blood](fast.blood) combines adjacent bins into horizontal bands except across the periodic seam. It moves wrap offsets outside the inner loop. [packed.blood](packed.blood) gathers coordinates and per-species weights in bin order. Four-lane SIMD computes distances and forces. Lane order and scalar tails preserve summation order. Workers write separate 64-particle slices.
 - [desktop.blood](desktop.blood), [display.blood](display.blood) and [mac.blood](mac.blood) handle events, software rasterization and presentation through AppKit and CoreGraphics. [gpu.blood](gpu.blood) owns Metal buffers, pipeline and synchronized dispatch. See [implementation decisions](DECISIONS.md) for the shader, system API and comparison boundaries.
 
-## Benchmarks
+For a standalone executable, run `blood build desktop.main --release -o Plasma` and launch `./Plasma` beside `force.metal`. The desktop entry omits the benchmark dispatcher. The package entry `study.main` enables indirect calls to comparison libraries. [ship.blood](ship.blood) uses BLOOD or PATH to find the compiler. Run `./ship archive` after building to package the app and source.
 
-The benchmark is a separate command. Native comparisons require Clang, Clang++, and rustc on PATH or RUSTC set to its path. Use a normal local terminal with GPU access for Metal. The study builds the isolated libraries itself. All results are local and reruns overwrite the corresponding CSV files.
+## More measurements
 
-### Matched CPU comparison
-
-Use [the matched report](results/matched/REPORT.md) to compare languages on Apple Silicon. After building the launcher above, run
-
-    BLOOD_THREADS=8 ./ship matched
-    ./build/fair matched-report
-
-The first command builds and runs the study and generates the report. The second checks the saved data and regenerates the report without timing again. The workspace launcher is ./build/ship. If using the local Rust install, set RUSTC to "$PWD/build/rust/bin/rustc".
-
-Each row matches the algorithm, data layout, SIMD width and worker count. All four kernels use the same Blood scheduler. C and C++ compile one shared implementation. The stopwatch includes grid construction, packing when applicable and worker joins. It excludes drawing. See [protocol 2](BENCHMARK.md), [correctness checks](results/matched/checks.csv), [raw samples](results/matched/raw.csv) and [summary](results/matched/summary.csv). Filter the summary by baseline and language to select any pair. Ratios use paired samples, so they can differ from ratios of the printed medians.
-
-At 10k fixed-area particles, Blood took 9.739 ms on the single-worker grid versus 8.503 ms for C++ and 9.001 ms for Rust. Single-worker packed SIMD took 2.216, 2.412 and 2.350 ms respectively. Over 384 evolving steps with eight workers and SIMD, Blood took 1.355 ms per step, C took 1.415, C++ took 1.435 and Rust took 1.392. The paired interval for Rust versus Blood includes a tie. Results describe these kernels on one M5. Each evolving sample averages 16 steps.
+<details>
+<summary>Scaling, Metal, rendering, memory and cold starts</summary>
 
 ### Original scaling and GPU study
 
@@ -70,7 +99,7 @@ For the separate cold process comparison install Node and Python with NumPy. Set
 
 `./ship all cpp` builds the study, runs native and interpreted comparisons, then generates the report. Set WEBGPU=1 to include Deno. Use `./ship profile` to build and profile the app separately. Keep the window visible. See the [protocol](BENCHMARK.md), [versions](results/environment.txt), [raw samples](results/raw.csv), [correctness checks](results/checks.csv) and [skips](results/skipped.csv).
 
-## Original results with scalar CPU baselines
+### Original results with scalar CPU baselines
 
 Median milliseconds per step for 10,000 uniform particles in the fixed-area grid on this M5. Eleven samples after two warmups. Rendering is excluded.
 
@@ -101,3 +130,5 @@ GPU scheduling matters. The [back-to-back Metal test](results/burst.csv) at 10k 
 **Cold processes.** At 1k uniform particles, [one-shot results](results/cold.csv) were 4.96 ms Blood, 80.37 ms Node, 636.69 ms scalar Python, 74.76 ms NumPy and 511.49 ms PyTorch MPS. A separate [Deno WebGPU run](results/webgpu.csv) took 43.47 ms versus 4.03 ms for its paired Blood process. Startup is a large part of these numbers. They cannot establish steady-state kernel speed.
 
 The [resource log](results/resources.csv) reports process residency, peak RSS, CPU usage relative to one core, observed nonzero energy deltas and known output buffer allocations. The process shares a workspace across implementations. The OS updates energy counters asynchronously. These values cannot isolate individual GPU energy or total allocations. GPU utilization, display scanout and total allocator traffic remain unmeasured.
+
+</details>
